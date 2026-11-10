@@ -208,8 +208,8 @@ These cases validate that the cluster can load each application, launch a minima
 
 Read the advanced-operations.md reference when preparing real production jobs or diagnosing failures.
 
-- After sbatch returns a Job ID, create a local record with scripts/hpc_job_record.py. Store it under the project root in .hpc/job-records/; .hpc/ is Git-ignored because records can contain local paths and operational metadata. Record exact input/script SHA-256 hashes, software/module, workload class, remote directory, and requested resources.
-- Set --purpose smoke for smoke tests. Use --purpose production only for real scientific work. Assign a meaningful, repeatable --workload-class; do not mix unrelated calculations under one label.
+- After sbatch returns a Job ID, create a local record with scripts/hpc_job_record.py. Store it inside the installed Skill at .agents/skills/hpc-remote-workflow/.hpc/job-records/; its nested .gitignore keeps local paths and operational metadata out of Git. Record exact input/script SHA-256 hashes, software/module, workload class, remote directory, and requested resources.
+- The record helper defaults to --purpose smoke. Use --purpose production explicitly and only for real scientific work. Assign a meaningful, repeatable --workload-class; do not mix unrelated calculations under one label.
 - Update the record after the final Slurm state and application marker are verified. A job is PASS only when Slurm is COMPLETED, ExitCode is 0:0, and the application-specific normal-termination check is true.
 - Use scripts/hpc_resource_advisor.py only when matching successful production records exist. It excludes smoke/benchmark runs, does not infer resources for an unseen workload, and never changes scripts or submits jobs. For MPI jobs, do not derive total job memory from per-task MaxRSS; record a verified aggregate whole-job peak or leave memory estimation unavailable.
 - Use scripts/hpc_job_diagnose.sh JOB_ID LOG... for bounded, read-only triage of one job and explicitly named logs. Fix the responsible layer and rerun only failed work; do not automatically increase resources or repeat numerical failures without diagnosis.
