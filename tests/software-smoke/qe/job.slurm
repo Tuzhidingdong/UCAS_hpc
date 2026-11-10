@@ -14,6 +14,7 @@ set -euo pipefail
 source /etc/profile.d/modules.sh
 module use /public/env/modules/apps
 module use /public/env/modules/tools
+module use /public/software/oneapi-2025.2/modulefiles
 module load qe/7.5
 
 cd "${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"
