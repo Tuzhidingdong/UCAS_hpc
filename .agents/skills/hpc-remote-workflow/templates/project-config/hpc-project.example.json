@@ -19,7 +19,10 @@
     "method": "scp",
     "verify_sha256": true,
     "recursive_upload_by_default": false,
-    "recursive_download_by_default": false
+    "recursive_download_by_default": false,
+    "result_destination": "primary_input_parent",
+    "create_local_result_directory": false,
+    "on_local_filename_conflict": "skip_if_identical_else_jobid_suffix"
   },
   "software": {
     "preferred_modules": {
