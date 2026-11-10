@@ -67,3 +67,9 @@ The first validated software environment is CP2K 2025.2 with the administrator-p
 - Never cancel a job without explicit authorization.
 - A user request to submit a named calculation authorizes submission only when the input, destination, partition, resource request, and job script are sufficiently determined; otherwise prepare a preview and ask only for the missing decision.
 - Do not infer GPU support from the presence of a GPU partition. Verify the executable build and runtime separately.
+
+## End-to-end smoke test
+
+After installation, follow [tests/smoke/README.md](tests/smoke/README.md). It transfers two tiny files, checks their SHA-256 digests, submits a one-CPU/five-second Slurm job, verifies the Job ID and accounting state, inspects the log, and retrieves that small log. It does not run CP2K or touch existing calculation data.
+
+The smoke-test directory is retained on the remote side for inspection; no automatic cleanup is performed.
