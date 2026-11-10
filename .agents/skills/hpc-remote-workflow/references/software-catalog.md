@@ -150,7 +150,7 @@ Extract general ideas (SBATCH structure, output naming, working-directory handli
 
 Use [tests/software-smoke/README.md](../../../../tests/software-smoke/README.md) for the one-pass test plan and `manifest.tsv` for per-application status. The module inventory is a read-only preflight, not an application test.
 
-| Application | Minimal case | Initial state | Reason / evidence |
+| Application | Minimal case | Current state | Reason / evidence |
 |---|---|---|---|
 | CP2K 2025.2/OpenMPI | H2O-64, 3 MD steps | **PASS** | Job 172047, Slurm COMPLETED 0:0, normal CP2K termination marker and energy file |
 | LAMMPS 22Jul2025 | Official `examples/melt/in.melt` | **PASS** | Job 172073, one-rank 250-step Lennard-Jones melt; LAMMPS_SMOKE_OK |
