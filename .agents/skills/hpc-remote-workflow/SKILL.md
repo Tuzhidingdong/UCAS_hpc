@@ -102,6 +102,10 @@ Use Slurm as the source of truth:
 
 A job disappearing from `squeue` does not prove success. Check `sacct` and the application log. Distinguish at least PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, and NODE_FAIL where reported. Separate scheduler failure from application-level convergence or input errors.
 
+For CP2K, require independent evidence: a successful Slurm terminal state and exit code, the normal `PROGRAM ENDED AT` marker, expected output artifacts (for example an energy file for MD), and inspection of SCF/convergence warnings. Do not infer scientific validity from scheduler success. Record the actual MD duration and the exact window used for any energy-drift statement.
+
+Do not use early-closing pipelines such as `cp2k.psmp --version | head -n 4` under `set -o pipefail`: the upstream process may receive SIGPIPE and the diagnostic script can fail even though the executable itself is healthy. Redirect verbose output to a temporary file before inspecting a bounded range, or use a reader that consumes the full stream.
+
 ### Result retrieval
 
 - Retrieve only explicitly requested, reasonably sized outputs needed for local analysis.
