@@ -41,7 +41,7 @@ class JobRecordTests(unittest.TestCase):
         self.assertEqual(rows[0][0], "777")
         self.assertEqual(rows[0][4], "node07")
         pending = record.parse_parsable_rows(
-            "778|PENDING|00:00:00|||\\n", 5
+            "778|PENDING|00:00:00|||\n", 5
         )
         self.assertEqual(pending[0][4], "")
         self.assertGreater(record.memory_sort_key("1G"), record.memory_sort_key("900M"))
