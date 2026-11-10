@@ -1,0 +1,3 @@
+# Local HPC run metadata; may contain workstation paths and project/job details
+.hpc/
+.hpc-staging/
