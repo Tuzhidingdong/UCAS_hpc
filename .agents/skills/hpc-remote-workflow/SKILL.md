@@ -184,3 +184,20 @@ If the remote base directory has not been agreed, do not invent one silently. As
 ## Current implementation limits
 
 This release provides operational guidance, discovery/status helper scripts, a project configuration template, and a CP2K Slurm template. It does not automatically infer optimal resources, install software, or guarantee performance. Validate templates against the current queue policy and the actual calculation before production use.
+
+ 
+## Batch software smoke validation
+
+When the user asks to validate the installed scientific software or run the repository smoke suite, use [tests/software-smoke/README.md](../../../../tests/software-smoke/README.md) and its `manifest.tsv`. This is an explicit request to run the small eligible smoke jobs in one pass; do not make the user approve each one separately.
+
+1. First run the read-only `scripts/software_module_inventory.sh` over SSH. It loads each discovered module in a fresh subshell and reports which expected executables are on PATH. Do not run calculations as part of this inventory.
+2. Review each case state in the manifest. Do not rerun CP2K H2O-64 automatically: Job `172047` already passed the short application test. Rerun it only for a requested regression or after a relevant module/input change.
+3. Submit independent Slurm jobs for READY cases whose preflight succeeds: LAMMPS, ORCA, GROMACS, and R. Gaussian is eligible only if its module loads and `g16` is available. QE is eligible only when the required `Si.pz-vbc.UPF` is already present or is provided from a source approved by the user; record its source and SHA-256.
+4. Do not submit a test that will only fail because a known required dependency is absent. AMBER needs a matched topology/coordinate pair and force-field provenance; NAMD needs matching PSF/PDB/parameter files; VASP needs authorized access and a user-provided POTCAR; WRF needs a complete case and meteorological data. GUI modules are not batch jobs.
+5. Use the small resource requests in each Slurm script, account `research`, and the current valid CPU partition. Each test runs in a new, isolated remote job directory. Never run the application on the login node.
+6. Stage only the files listed for that test. Normalize the staged Slurm script to UTF-8/LF and compare SHA-256 after upload. Do not overwrite an existing remote run directory.
+7. Submit every eligible case independently so one application's failure does not prevent the remaining tests. Record every Job ID, then verify terminal Slurm state and the application-specific marker from the manifest.
+8. Retrieve only the small required logs and summaries, placing them directly in the local directory containing that case's main input file, with the existing hash/conflict rules in Result retrieval.
+9. Record a PASS/FAIL/BLOCKED result for every manifest entry. A case that passes must be left alone in later runs. Diagnose and adjust only failed cases; do not repeatedly refine successful templates or turn this smoke suite into a benchmark.
+
+These cases validate that the cluster can load each application, launch a minimal representative calculation, and return the expected outputs. They do not prove scientific convergence, production suitability, MPI scaling, GPU support, or optimal resource settings.
