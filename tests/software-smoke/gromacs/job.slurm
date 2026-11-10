@@ -29,7 +29,7 @@ done
 echo "GROMACS executable: $GMX_BIN"
 echo "GROMACS module: gromacs/2025.4-openmpi"
 "$GMX_BIN" grompp -f argon.mdp -c argon.gro -p argon.top -o argon.tpr
-"$GMX_BIN" mdrun -s argon.tpr -deffnm argon -ntmpi 1 -ntomp 1
+"$GMX_BIN" mdrun -s argon.tpr -deffnm argon -ntomp 1
 
 grep -q "Finished mdrun" argon.log || {
     echo "ERROR: GROMACS completion marker not found in argon.log" >&2
