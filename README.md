@@ -13,18 +13,23 @@ UCAS_hpc/
 │       └── hpc-remote-workflow/
 │           ├── SKILL.md
 │           ├── references/
+│           │   ├── software-catalog.md
+│           │   ├── slurm-and-storage.md
+│           │   └── advanced-operations.md
 │           ├── tests/software-smoke/   # bundled by install.ps1
 │           ├── scripts/
-│           │   ├── hpc_probe.sh
-│           │   ├── job_status.sh
-│           │   ├── log_tail.sh
-│           │   ├── checksum_manifest.py
+│           │   ├── hpc_job_record.py
+│           │   ├── hpc_resource_advisor.py
+│           │   ├── hpc_job_diagnose.sh
+│           │   ├── hpc_gpu_build_probe.sh
 │           │   └── normalize_slurm.ps1
 │           └── templates/
 ├── scripts/
 │   └── software_module_inventory.sh  # read-only module/executable inventory
 ├── tests/
 │   ├── software-smoke/                # source suite; copied into installed Skill
+│   ├── validation/                    # dated application validation reports
+│   ├── unit/                          # local helper tests; no HPC job needed
 │   └── smoke/
 │       ├── README.md
 │       ├── hello-world.slurm
