@@ -18,17 +18,17 @@ It consumes at most one CPU for approximately five seconds after it starts. It d
 - The local SSH alias `hpc` works without password prompts.
 - OpenSSH `ssh` and `scp` are available in PowerShell.
 - The repository has been cloned.
-- Run commands below from the repository root, e.g. `F:\\cp2k practical\\UCAS_hpc`.
+- Run commands below from the repository root, e.g. `F:\cp2k practical\UCAS_hpc`.
 
 ## 1. Prepare local test files
 
 In PowerShell:
 
 ```powershell
-$LocalTest = "F:\\cp2k practical\\.hpc-smoke-test"
+$LocalTest = "F:\cp2k practical\.hpc-smoke-test"
 New-Item -ItemType Directory -Path $LocalTest -Force | Out-Null
-Copy-Item ".\\tests\\smoke\\payload.txt" $LocalTest
-Copy-Item ".\\tests\\smoke\\hello-world.slurm" $LocalTest
+Copy-Item ".\tests\smoke\payload.txt" $LocalTest
+Copy-Item ".\tests\smoke\hello-world.slurm" $LocalTest
 ```
 
 ## 2. Create a unique remote test directory
@@ -45,7 +45,7 @@ This creates only the named test directory under the user's Home. It does not mo
 ## 3. Upload the two explicit files
 
 ```powershell
-scp "$LocalTest\\payload.txt" "$LocalTest\\hello-world.slurm" "hpc:$RemoteTest/"
+scp "$LocalTest\payload.txt" "$LocalTest\hello-world.slurm" "hpc:$RemoteTest/"
 if ($LASTEXITCODE -ne 0) { throw "SCP upload failed" }
 ```
 
@@ -54,8 +54,8 @@ if ($LASTEXITCODE -ne 0) { throw "SCP upload failed" }
 Local:
 
 ```powershell
-Get-FileHash "$LocalTest\\payload.txt" -Algorithm SHA256
-Get-FileHash "$LocalTest\\hello-world.slurm" -Algorithm SHA256
+Get-FileHash "$LocalTest\payload.txt" -Algorithm SHA256
+Get-FileHash "$LocalTest\hello-world.slurm" -Algorithm SHA256
 ```
 
 Remote:
@@ -97,8 +97,9 @@ Expected terminal state: `COMPLETED`, with exit code `0:0`.
 
 ```powershell
 ssh hpc "tail -n 40 '$RemoteTest/slurm-$JobId.out'"
-scp "hpc:$RemoteTest/slurm-$JobId.out" "$LocalTest\\"
-Get-Content (Join-Path $LocalTest "slurm-$JobId.out")
+$LocalLog = Join-Path $LocalTest "slurm-$JobId.out"
+scp "hpc:$RemoteTest/slurm-$JobId.out" $LocalLog
+Get-Content $LocalLog
 ```
 
 Expected log includes:
