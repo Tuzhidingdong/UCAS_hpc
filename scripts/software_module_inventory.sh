@@ -28,7 +28,7 @@ probe_module() {
                 found+=("$cmd=$(command -v "$cmd")")
             fi
         done
-        if (("${#found[@]}" == 0)); then
+        if ((${#found[@]} == 0)); then
             printf '%s\tLOADED_NO_KNOWN_BINARY\t-\n' "$mod"
         else
             local IFS=';'
