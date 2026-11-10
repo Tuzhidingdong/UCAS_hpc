@@ -65,6 +65,15 @@ sinfo -N -o '%N %P %t %c %m %G'
 - Keep raw outputs and large trajectories on the cluster unless local retrieval is necessary.
 - Retrieve only selected summaries, logs, energies, coordinate excerpts, or other specifically requested outputs.
 
+## Local result destination
+
+- Default destination for retrieved files is the parent directory of the **primary local application input** (for example, the directory containing `H2O-64.inp`).
+- Return selected CP2K outputs, energy files, and Slurm stdout/stderr directly beside that input. Do not create a new local results/output/download directory unless the user explicitly asks.
+- If there are multiple inputs in different locations, use the directory of the main input passed to the application, not an auxiliary include/coordinate file.
+- If the primary input's original local path is unavailable, use the saved job record. If still unknown, ask for the destination rather than inventing a new folder.
+- Never silently overwrite a local file. If the target filename already exists, compare SHA-256: skip if identical; if different, preserve the existing file and use a collision-safe filename (for example, `H2O-64.172047.out`) in the same input directory.
+- Continue to retrieve only explicitly selected, reasonably sized files. Large trajectories and restart data remain on GPFS by default.
+
 ## Default Slurm template interpretation
 
 The CP2K template in this repository is a starting point, not an optimized recommendation. It uses one `node` node, 48 MPI tasks, one OpenMP thread per task, 120 GB requested memory, and 24 hours as a conservative example layout. The actual request must be adapted to the system size, CP2K input, expected memory, desired wall time, and live policy. Never silently increase resource requests to the node maximum.
