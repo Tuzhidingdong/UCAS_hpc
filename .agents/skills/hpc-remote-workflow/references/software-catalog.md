@@ -153,16 +153,16 @@ Use [tests/software-smoke/README.md](../../../../tests/software-smoke/README.md)
 | Application | Minimal case | Initial state | Reason / evidence |
 |---|---|---|---|
 | CP2K 2025.2/OpenMPI | H2O-64, 3 MD steps | **PASS** | Job 172047, Slurm COMPLETED 0:0, normal CP2K termination marker and energy file |
-| LAMMPS 22Jul2025 | Official `examples/melt/in.melt` | READY | One-rank Lennard-Jones melt; no external potential file |
-| ORCA 6.1.0 | H2, HF/def2-SVP | READY | Minimal input from ORCA 6.1 manual; single-process |
-| GROMACS 2025.4/OpenMPI | Two-Ar LJ system | READY | Self-contained small topology/coordinates/MDP; exercises `grompp` and `mdrun` |
-| R 4.5.3 | Base R script | READY | No package dependencies |
-| Gaussian G16 | H2, HF/STO-3G | CONDITIONAL | Requires working module, executable and institutional licence access |
-| QE 7.5 | Si SCF | CONDITIONAL | Requires `Si.pz-vbc.UPF`; never auto-download or substitute a pseudo |
+| LAMMPS 22Jul2025 | Official `examples/melt/in.melt` | **PASS** | Job 172073, one-rank 250-step Lennard-Jones melt; LAMMPS_SMOKE_OK |
+| ORCA 6.1.0 | H2, HF/def2-SVP | **PASS** | Job 172080; ORCA TERMINATED NORMALLY (172074 initial input failure corrected) |
+| GROMACS 2025.4/OpenMPI | Two-Ar LJ system | **PASS** | Job 172081; Finished mdrun (172075 `-ntmpi` incompatibility corrected) |
+| R 4.5.3 | Base R script | **PASS** | Job 172076; result table and R_SMOKE_OK |
+| Gaussian G16 | H2, HF/STO-3G | **PASS** | Job 172077; Normal termination of Gaussian 16 |
+| QE 7.5 | Si SCF | **PASS** | Job 172078; JOB DONE.; cluster Si pseudo SHA256 recorded in the validation report |
 | AMBER 24/26 | Not staged | BLOCKED | Needs matched `.prmtop` and `.inpcrd` plus force-field provenance |
 | NAMD 3.0.1 | Official alanin config pattern | BLOCKED | Official config requires corresponding PSF, PDB and parameter files |
 | VASP variants | Not staged | BLOCKED | Requires authorized VASP access and user-provided POTCAR |
 | WRF 4.5.1/4.7.1 | Not staged | BLOCKED | Requires a complete model case and meteorological initial/boundary data |
 | GaussView / VESTA | GUI | Not a batch test | Interactive visualization tools |
 
-The LAMMPS, ORCA, GROMACS, QE and NAMD sources are linked in the smoke-suite README. A READY label means that a compact input/script pair is staged in GitHub; it does not mean that it has already passed on this cluster. The Agent must update this table only after it has checked the real executable and completed a Slurm run.
+The LAMMPS, ORCA, GROMACS, QE and NAMD sources are linked in the smoke-suite README. PASS means that the recorded Job ID had Slurm COMPLETED/0:0 and an application-specific normal-termination marker. BLOCKED means that required input or authorization was not available; it is not an application runtime failure. This table is the current cluster validation snapshot and must be updated when a module or build changes.
