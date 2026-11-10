@@ -19,7 +19,7 @@ This suite is a compact **first-run / installation validation pack**, not a perf
 | WRF 4.5.1/4.7.1 | WRF case test | **BLOCKED** | Requires case namelist and meteorological initial/boundary data |
 | GaussView / VESTA | GUI applications | Not batch tested | Validate interactive GUI access separately |
 
-The current measured result for each application is in [the 2026-11-10 validation report](../validation/2026-11-10-software-smoke-suite.md) and `manifest.tsv`. Seven applications passed (CP2K, LAMMPS, ORCA, GROMACS, R, Gaussian 16, QE); AMBER, NAMD, VASP, and WRF are blocked by input or authorization prerequisites. The table above records the prerequisites before the first batch run. A discovered module file is not proof that the executable, licence, pseudopotential, force field, or model data is usable.
+The current measured result for each application is in [the 2026-11-10 validation report](../validation/2026-11-10-software-smoke-suite.md) and `manifest.tsv`. Seven applications passed (CP2K, LAMMPS, ORCA, GROMACS, R, Gaussian 16, QE); AMBER, NAMD, VASP, and WRF are blocked by input or authorization prerequisites. The table above records the final test outcomes and evidence. A discovered module file is not proof that the executable, licence, pseudopotential, force field, or model data is usable.
 
 ## Official example provenance
 
