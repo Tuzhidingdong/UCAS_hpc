@@ -1,6 +1,8 @@
 import importlib.util
 import tempfile
 import unittest
+from contextlib import redirect_stdout
+from io import StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -82,6 +84,26 @@ class JobRecordTests(unittest.TestCase):
             self.assertIn(".agents", path.parts)
             self.assertIn("hpc-remote-workflow", path.parts)
             self.assertTrue(str(path).endswith("778.json"))
+
+    def test_list_reads_the_installed_skill_ledger(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = record.target_path(root, "779")
+            record.save(target, {
+                "schema_version": 1,
+                "job_id": "779",
+                "software": "CP2K",
+                "purpose": "smoke",
+                "workload_class": None,
+                "status": "RUNNING",
+                "slurm": {"state": "RUNNING", "elapsed": "00:00:02", "max_rss": None},
+                "application": {"normal_termination": None},
+            })
+            output = StringIO()
+            with redirect_stdout(output):
+                record.list_records(SimpleNamespace(project_root=temp, software=None))
+            self.assertIn("779", output.getvalue())
+            self.assertIn("CP2K", output.getvalue())
 
     def test_only_explicit_regular_files_are_hashed(self):
         with tempfile.TemporaryDirectory() as temp:
