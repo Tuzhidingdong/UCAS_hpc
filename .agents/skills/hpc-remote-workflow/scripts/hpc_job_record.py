@@ -279,7 +279,7 @@ def main():
     s.set_defaults(func=lambda a: print(json.dumps(load(target_path(Path(a.project_root).resolve(),a.job_id)), indent=2, ensure_ascii=False)) or 0)
     a = p.parse_args()
     try: return a.func(a)
-    except (OSError, ValueError, json.JSONDecodeError) as e:
+    except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as e:
         print(f"ERROR: {e}", file=sys.stderr); return 1
 
 if __name__ == "__main__":
