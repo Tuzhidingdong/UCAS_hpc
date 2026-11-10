@@ -18,6 +18,13 @@ The remote cluster is treated as a **compute execution target**, not as a remote
     job_status.sh
     log_tail.sh
     checksum_manifest.py
+    normalize_slurm.ps1
+tests/
+  smoke/
+    README.md
+    hello-world.slurm
+    payload.txt
+.gitattributes
   templates/
     project-config/hpc-project.example.json
     slurm/cp2k-2025.2-openmpi.slurm
@@ -73,3 +80,5 @@ The first validated software environment is CP2K 2025.2 with the administrator-p
 After installation, follow [tests/smoke/README.md](tests/smoke/README.md). It transfers two tiny files, checks their SHA-256 digests, submits a one-CPU/five-second Slurm job, verifies the Job ID and accounting state, inspects the log, and retrieves that small log. It does not run CP2K or touch existing calculation data.
 
 The smoke-test directory is retained on the remote side for inspection; no automatic cleanup is performed.
+
+The repository includes `.gitattributes` rules for LF line endings and a PowerShell helper to normalize staged Slurm scripts before upload. This prevents common Windows CRLF/`sbatch` incompatibilities.
