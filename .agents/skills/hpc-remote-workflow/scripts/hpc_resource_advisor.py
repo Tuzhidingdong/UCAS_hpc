@@ -86,15 +86,15 @@ def main():
         float(r["slurm"]["memory_peak_job_gib"])
         for r in rows
         if r.get("slurm",{}).get("memory_peak_job_gib") is not None
-        and r.get("slurm",{}).get("memory_peak_source")
+        and r.get("slurm",{}).get("memory_peak_source") in {"sacct:TRESUsageInMax", "site-monitoring"}
     ]
-    if aggregate:
+    if len(aggregate) == len(rows):
         peak = max(aggregate)
         result["memory"] = f"{max(1,math.ceil(peak*a.memory_margin))}G (whole-job peak {peak:.2f} GiB x {a.memory_margin:g})"
-    elif int(s.get("nodes") or 1) == 1 and int(s.get("ntasks") or 1) == 1:
+    elif all(int(r.get("slurm",{}).get("nodes") or 1) == 1
+             and int(r.get("slurm",{}).get("ntasks") or 1) == 1 for r in rows):
         peaks = [memory_gib(r.get("slurm",{}).get("max_rss")) for r in rows]
-        peaks = [x for x in peaks if x and x > 0]
-        if peaks:
+        if len(peaks) == len(rows) and all(x is not None and x > 0 for x in peaks):
             peak = max(peaks)
             result["memory"] = f"{max(1,math.ceil(peak*a.memory_margin))}G (single-task MaxRSS {peak:.2f} GiB x {a.memory_margin:g})"
     if result["memory"] == "NO_AUTOMATIC_ESTIMATE":
