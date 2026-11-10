@@ -1,0 +1,163 @@
+---
+name: hpc-remote-workflow
+description: Operate the UCAS HPC cluster from a local Windows Antigravity workspace using SSH, SCP, Slurm, bounded log inspection, and selective result retrieval. Use when the user asks to upload inputs, submit or monitor HPC jobs, inspect remote logs, check software environments, or retrieve selected outputs.
+---
+
+# UCAS HPC Remote Workflow
+
+## Mission and operating model
+
+Keep the authoritative project workspace on the local Windows machine. Use the UCAS HPC only as a remote compute environment.
+
+- Local: modeling, input preparation, Python scripts, visualization, data analysis, and manuscript work.
+- Remote: software execution, Slurm scheduling, calculation data, checkpoints, and large trajectories.
+- Transport: SSH for commands and status; SCP for explicitly selected files. Use rsync only after confirming it is installed on both endpoints.
+- Do not mount GPFS as a Windows drive and do not move the development workspace to the login node.
+
+Read the relevant reference before acting:
+- Cluster identity, SSH alias, accounts, partitions: [ucas-hpc-profile.md](references/ucas-hpc-profile.md)
+- Software modules and build facts: [software-catalog.md](references/software-catalog.md)
+- Storage and scheduler rules: [slurm-and-storage.md](references/slurm-and-storage.md)
+
+## Verified connection
+
+The local OpenSSH alias is `hpc`. It connects as `clwang01` to `172.17.1.6:10022` through `ProxyJump master`. The Windows Ed25519 key is configured locally; never read, copy, print, upload, or commit the private key.
+
+Before a remote operation, use a small read-only check when the connection state is uncertain:
+
+```powershell
+ssh hpc "hostname; whoami; pwd"
+```
+
+Expected account and host: `clwang01@login`. A password prompt or authentication failure is a connection problem; do not repeatedly retry passwords or alter server authentication settings.
+
+## Task routing
+
+### Read-only inspection
+
+For requests to inspect queues, job state, storage, software, or logs, run the minimum targeted remote command and report only relevant output. Read-only inspection does not require a separate confirmation.
+
+Examples:
+
+```powershell
+ssh hpc "squeue -u clwang01"
+ssh hpc "sacct -X -u clwang01 --format=JobID,JobName,Partition,State,Elapsed,AllocCPUS,MaxRSS,ExitCode"
+ssh hpc "tail -n 60 '/absolute/path/to/job.log'"
+```
+
+Bound log output. Prefer `tail`, `grep`, `awk`, and targeted `sed` ranges. Do not `cat` multi-gigabyte output files or retrieve trajectory files just to inspect progress.
+
+### Uploading local inputs
+
+When the user explicitly asks to upload or submit a named calculation:
+
+1. Identify the exact local input files and local project root. Do not upload unrelated files, hidden directories, checkpoints, or the entire project by default.
+2. Read the project configuration, if present, and resolve its remote project directory.
+3. Check the remote destination and available space. Create only the requested project/job directory; never overwrite existing results silently.
+4. Transfer the selected files using SCP. Prefer a stable, no-space remote directory path.
+5. Verify every transferred file using SHA-256 on both ends. Use the local `scripts/checksum_manifest.py` for local manifests and remote `sha256sum` for verification.
+6. Keep the original local files unchanged.
+
+Typical transfer pattern (replace paths with actual, validated paths):
+
+```powershell
+ssh hpc "mkdir -p -- '/hpcdata/home/research/clwang01/projects/PROJECT/jobs/JOB'"
+scp -- "E:\\local-project\\cp2k.inp" "hpc:/hpcdata/home/research/clwang01/projects/PROJECT/jobs/JOB/"
+```
+
+Do not construct shell commands by concatenating untrusted filenames. Quote paths, reject newline-containing paths, and prefer a fixed remote directory plus explicit file list. Do not use recursive transfer unless the user specifically asks for a directory and its contents have been inventoried.
+
+### Slurm submission
+
+All substantial calculations must run through Slurm. Never run CP2K, LAMMPS, ORCA, or other production workloads directly on the login node.
+
+Before submission:
+- Confirm the target input and working directory.
+- Inspect the software module and executable used by the script.
+- Select a partition that exists and is allowed for account `research`.
+- Match CPU, memory, GPU, and wall-time requests to the input and user request.
+- Use `--account=research`; the observed account association reports QoS `normal`. Do not hard-code a QoS option unless it is explicitly required by the live configuration.
+- Generate a job script in the calculation directory and inspect it before submitting.
+- A direct user instruction to submit the specified calculation authorizes submission when the inputs and resource choices are determined. If resource choices materially affect cost, queue time, or feasibility and cannot be inferred safely, ask one focused question or present a concise preview. Do not ask for confirmation repeatedly for routine status checks.
+
+Submit with:
+
+```powershell
+ssh hpc "cd '/absolute/remote/job/directory' && sbatch job.slurm"
+```
+
+Capture and report the returned Job ID. Record the job ID, project, remote directory, script path, input file hashes, selected module, partition, tasks, memory, wall time, and submission timestamp in a local run record. Do not claim a job was submitted until `sbatch` returns a Job ID.
+
+### Monitoring and diagnosis
+
+Use Slurm as the source of truth:
+
+- Live queue: `squeue -j JOB_ID`
+- Full job details: `scontrol show job JOB_ID`
+- Accounting after completion: `sacct -X -j JOB_ID --format=JobID,JobName,Partition,State,Elapsed,AllocCPUS,MaxRSS,ExitCode`
+- Bounded stdout/stderr: `tail -n 80 slurm-JOB_ID.out` and `tail -n 80 slurm-JOB_ID.err`
+
+A job disappearing from `squeue` does not prove success. Check `sacct` and the application log. Distinguish at least PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, and NODE_FAIL where reported. Separate scheduler failure from application-level convergence or input errors.
+
+### Result retrieval
+
+- Retrieve only explicitly requested, reasonably sized outputs needed for local analysis.
+- Keep large trajectories, restart waves, checkpoints, and raw output on GPFS unless the user requests otherwise.
+- Before downloading, report the selected files and approximate sizes when available.
+- Use SCP for an explicit file list, then verify SHA-256 locally.
+- Never recursively download a whole calculation directory by default.
+
+## UCAS HPC environment facts
+
+- Login endpoint: `172.17.1.6:10022`, reached through `hpc`.
+- Linux account: `clwang01`; Slurm account: `research`; observed QoS association: `normal`.
+- Home: `/hpcdata/home/research/clwang01`.
+- Shared storage: GPFS mounted at `/hpcdata`; a previous cluster-wide report showed 950 TB total and 741 TB available at that time. This is not the user's quota.
+- Slurm: 24.05.6.
+- Partitions: `node` (default), `fat`, `gpu`.
+- Hardware: each normal node is configured as 192 CPU cores and 500000 MB; `fat01` has 224 CPU cores and 4120000 MB; `gpu01` has 128 CPU cores, 1030000 MB, and 8 `gpu:l20` GRES.
+- Live node allocations change. Query `sinfo` / `scontrol` before choosing resources.
+- Account ACLs observed: `node` allows all accounts; `fat` and `gpu` allow `research,reno,test`. The user's Slurm association is `research`.
+
+## Software environment
+
+The administrator's module files are in:
+
+```bash
+/public/env/modules/apps
+/public/env/modules/tools
+```
+
+For non-interactive SSH and batch scripts, initialize Modules and add these paths explicitly:
+
+```bash
+source /etc/profile.d/modules.sh
+module use /public/env/modules/apps
+module use /public/env/modules/tools
+```
+
+The first runtime-validated software environment is `cp2k/2025.2-openmpi`. It provides CP2K 2025.2, GCC 14.3.0, OpenMPI 5.0.8, and PLUMED 2.9.3. Its build reports `plumed2` support and `CP2K_TOOLCHAIN_OPTIONS=--install-all --with-openmpi --enable-cuda=no --with-deepmd=no`. Treat this as a CPU/MPI build, not a GPU-enabled executable. Do not mix its bundled GCC/OpenMPI runtime with unrelated compiler or MPI modules.
+
+Other module names are catalogued in [software-catalog.md](references/software-catalog.md), but must be runtime-checked before being described as validated.
+
+## Safety boundaries
+
+- Read-only queries and bounded log inspection are autonomous.
+- Upload only user-selected inputs. Do not overwrite remote files or results without explicit permission.
+- Do not delete remote files, clean project directories, cancel jobs, or alter permissions outside the user's requested setup without explicit permission.
+- Do not change SSH server settings, `authorized_keys`, or account configuration as part of normal job operations.
+- Do not execute commands copied from public example directories without auditing them. Some examples contain obsolete partitions, old module names, or other users' Slurm accounts.
+- Do not install software globally or modify administrator-owned `/public/software`.
+- Do not assume personal GPFS quota is unlimited; quota tooling was not available in the observed login environment.
+- Do not infer GPU support from the GPU partition. Verify the exact application build and runtime on an allocated GPU node.
+- Never expose private keys, passwords, or tokens.
+
+## Project configuration
+
+Create a project-local `hpc-project.json` from [hpc-project.example.json](templates/project-config/hpc-project.example.json). Treat local paths as workstation-specific and do not commit private or sensitive project data.
+
+If the remote base directory has not been agreed, do not invent one silently. Ask the user once for the preferred project root or use a clearly reported proposed default under their Home directory.
+
+## Current implementation limits
+
+This release provides operational guidance, discovery/status helper scripts, a project configuration template, and a CP2K Slurm template. It does not automatically infer optimal resources, install software, or guarantee performance. Validate templates against the current queue policy and the actual calculation before production use.
