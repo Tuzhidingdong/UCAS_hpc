@@ -22,7 +22,7 @@ Sync deliberately does not mark application success. After inspecting the applic
 
 Use --application-ok no when the application failed, or leave the marker unknown until the log has been checked. Never infer application success from Slurm COMPLETED alone.
 
-Records are saved under <project-root>/.agents/skills/hpc-remote-workflow/.hpc/job-records/. They are local operational metadata, not calculation outputs. The nested .gitignore in the installed Skill keeps this ledger out of Git. The list command shows the ledger; show prints one JSON record.
+Records are saved under <project-root>/.agents/skills/hpc-remote-workflow/.hpc/job-records/. They are local operational metadata, not calculation outputs. The nested .gitignore in the installed Skill keeps this ledger out of Git. Each explicitly named retrieved result is also stored with its local path, byte size, and SHA-256. The list command shows the ledger; show prints one JSON record.
 
 A run is marked PASS only when all three conditions are recorded: Slurm state COMPLETED, exit code 0:0, and application normal-termination check yes. A successful sbatch response alone is not a PASS.
 
