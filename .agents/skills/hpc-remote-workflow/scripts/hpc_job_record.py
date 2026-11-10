@@ -133,7 +133,9 @@ def update(a):
         value = getattr(a, arg)
         if value: app[key] = value
     for result in a.result:
-        if result not in r["results"]: r["results"].append(result)
+        item = file_info(result, root)
+        if not any(existing.get("path") == item["path"] for existing in r["results"]):
+            r["results"].append(item)
     r["updated_at_utc"] = now(); refresh_status(r); save(path, r)
     print(f"{path}\nstatus={r['status']}")
     return 0
