@@ -79,6 +79,10 @@ The repository includes `.gitattributes` rules that force LF checkout for Linux 
 
 This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization.
 
+## Result retrieval destination
+
+By default, selected result files are downloaded directly into the directory containing the primary local application input. No separate local results/output/download directory is created. Existing files are never overwritten silently: identical files are skipped by hash; differing files receive a Job-ID suffix in the same input directory. See the result-retrieval policy in the Skill.
+
 ## Current scope
 
 - Read-only remote discovery and status checks.
