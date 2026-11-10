@@ -74,6 +74,8 @@ def create(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     if min(a.nodes, a.ntasks, a.cpus_per_task) < 1:
         raise ValueError("nodes, ntasks, and cpus-per-task must be positive integers")
+    if not a.mem.strip() or not a.time.strip():
+        raise ValueError("memory and time requests must be non-empty")
     primary = file_info(a.primary_input, root)
     script = file_info(a.script, root)
     inputs, seen = [primary], {primary["path"]}
