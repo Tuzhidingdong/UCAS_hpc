@@ -55,8 +55,11 @@ When the user explicitly asks to upload or submit a named calculation:
 2. Read the project configuration, if present, and resolve its remote project directory.
 3. Check the remote destination and available space. Create only the requested project/job directory; never overwrite existing results silently.
 4. Transfer the selected files using SCP. Prefer a stable, no-space remote directory path.
-5. Verify every transferred file using SHA-256 on both ends. Use the local `scripts/checksum_manifest.py` for local manifests and remote `sha256sum` for verification.
-6. Keep the original local files unchanged.
+5. For Linux-executed scripts (`.sh`, `.bash`, `.slurm`, `.sbatch`), ensure UTF-8 without BOM and LF-only line endings before transfer. The repository enforces this with `.gitattributes`. For files generated or edited outside this repository, create a staging copy and normalize only that copy with `scripts/normalize_slurm.ps1`; never rewrite the user's original file merely to satisfy Linux line endings.
+6. Verify every transferred file using SHA-256 on both ends. Use the local `scripts/checksum_manifest.py` for local manifests and remote `sha256sum` for verification.
+7. Keep the original local files unchanged.
+
+If `sbatch` reports DOS/CRLF line endings, stop before retrying: normalize the staged local script to LF, re-upload it, recompute and compare SHA-256, then submit once. Do not repeatedly submit a job while troubleshooting line endings.
 
 Typical transfer pattern (replace paths with actual, validated paths):
 
@@ -106,6 +109,16 @@ A job disappearing from `squeue` does not prove success. Check `sacct` and the a
 - Before downloading, report the selected files and approximate sizes when available.
 - Use SCP for an explicit file list, then verify SHA-256 locally.
 - Never recursively download a whole calculation directory by default.
+
+## Windows-to-Linux line endings
+
+Git repository scripts use `.gitattributes` rules that force LF checkout for shell and Slurm files. Still verify files created by editors or copied from elsewhere. Use a staging copy and:
+
+```powershell
+.\\.agents\\skills\\hpc-remote-workflow\\scripts\\normalize_slurm.ps1 -Path ".\\.hpc-staging\\job.slurm"
+```
+
+This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization because the file bytes have changed. Never compare a pre-normalization hash with the uploaded file's hash.
 
 ## UCAS HPC environment facts
 
