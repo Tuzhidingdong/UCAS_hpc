@@ -35,7 +35,7 @@ for log in "$@"; do
   fi
   printf 'size_bytes=%s\n' "$(wc -c < "$log" | tr -d ' ')"
   matches="$(grep -Ein -m 12 \
-    'out of memory|oom-kill|killed process|time limit|DUE TO TIME LIMIT|MPI_ABORT|PMIX ERROR|ORTE_ERROR|UCX.*ERROR|segmentation fault|segfault|floating point exception|forrtl:|cannot open|no such file|not found|permission denied|SCF run NOT converged|failed to converge|error termination|abnormally terminated|normal termination|PROGRAM ENDED AT|ORCA TERMINATED NORMALLY|Finished mdrun|JOB DONE\\.|Loop time of|R_SMOKE_OK' \
+    'out of memory|oom-kill|killed process|time limit|DUE TO TIME LIMIT|MPI_ABORT|PMIX ERROR|ORTE_ERROR|UCX.*ERROR|segmentation fault|segfault|floating point exception|forrtl:|cannot open|no such file|not found|permission denied|SCF run NOT converged|failed to converge|error termination|abnormally terminated|normal termination|PROGRAM ENDED AT|ORCA TERMINATED NORMALLY|Finished mdrun|JOB DONE\.|Loop time of|R_SMOKE_OK' \
     "$log" 2>/dev/null || true)"
   if [[ -n "$matches" ]]; then
     printf '%s\n' "$matches"
