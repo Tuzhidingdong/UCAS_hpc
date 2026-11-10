@@ -83,6 +83,12 @@ This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-2
 
 By default, selected result files are downloaded directly into the directory containing the primary local application input. No separate local results/output/download directory is created. Existing files are never overwritten silently: identical files are skipped by hash; differing files receive a Job-ID suffix in the same input directory. See the result-retrieval policy in the Skill.
 
+## Batch scientific-software smoke suite
+
+The official-example-based batch validation pack is in [tests/software-smoke/README.md](tests/software-smoke/README.md). It includes ready-to-submit minimal jobs for LAMMPS, ORCA, GROMACS, and R, plus conditional Gaussian and QE cases. CP2K's short application test has already passed; AMBER, NAMD, VASP, and WRF require external input fixtures or access prerequisites before a meaningful job can be submitted.
+
+The suite is intended to let the Agent run eligible small jobs in one pass, record PASS/FAIL/BLOCKED per application, and revisit only failed cases. It is not a performance benchmark. The read-only module inventory helper is [scripts/software_module_inventory.sh](scripts/software_module_inventory.sh).
+
 ## Current scope
 
 - Read-only remote discovery and status checks.
