@@ -143,7 +143,11 @@ def parse_parsable_rows(raw, expected_fields):
     for line in raw.splitlines():
         if not line.strip():
             continue
-        fields = line.rstrip("|").split("|")
+        fields = line.rstrip("\r\n").split("|")
+        # sacct -P may leave a final separator; preserve an empty last field
+        # (for example an unset NodeList on a pending job).
+        if len(fields) == expected_fields + 1 and fields[-1] == "":
+            fields.pop()
         if len(fields) < expected_fields:
             continue
         rows.append(fields[:expected_fields])
