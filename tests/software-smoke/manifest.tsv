@@ -2,7 +2,7 @@ software	module	case	state	preflight_requirement	application_success_marker
 CP2K	cp2k/2025.2-openmpi	../H2O-64 prior validation	ALREADY_PASSED	None for recorded run	PROGRAM ENDED AT; Job 172047 COMPLETED 0:0
 LAMMPS	lammps/22Jul2025	lammps/	READY	lmp_mpi or lmp	Loop time of
 ORCA	orca/6.1.0	orca/	READY	orca	ORCA TERMINATED NORMALLY
-GROMACS	gromacs/2025.4-openmpi	gromacs/	gREADY	gmx_mpi or gmx	Finished mdrun
+GROMACS	gromacs/2025.4-openmpi	gromacs/	READY	gmx_mpi or gmx	Finished mdrun
 R	R/4.5.3	R/	READY	Rscript	R_SMOKE_OK
 Gaussian	gaussian/g16	gaussian/	CONDITIONAL_LICENSE	g16 and site licence	Normal termination of Gaussian
 Quantum ESPRESSO	qe/7.5	qe/	CONDITIONAL_PSEUDOPOTENTIAL	pw.x and readable Si.pz-vbc.UPF	JOB DONE.
