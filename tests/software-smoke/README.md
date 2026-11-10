@@ -19,10 +19,11 @@ This suite is a compact **first-run / installation validation pack**, not a perf
 | WRF | No run submitted by default | Input-data dependent | A valid case directory with namelist and meteorological initial/boundary data |
 | GaussView / VESTA | GUI applications | Not a Slurm calculation test | Validate GUI access separately |
 
-The authoritative status for discovered module files is in `references/software-catalog.md`. A discovered module file is not proof that the executable, licence, pseudopotential, force field, or model data is usable.
+The current measured result for each application is in [the 2026-11-10 validation report](../validation/2026-11-10-software-smoke-suite.md) and `manifest.tsv`. Seven applications passed (CP2K, LAMMPS, ORCA, GROMACS, R, Gaussian 16, QE); AMBER, NAMD, VASP, and WRF are blocked by input or authorization prerequisites. The table above records the prerequisites before the first batch run. A discovered module file is not proof that the executable, licence, pseudopotential, force field, or model data is usable.
 
 ## Official example provenance
 
+- LAMMPS and QE modulefiles need the additional oneAPI module path on this cluster: `/public/software/oneapi-2025.2/modulefiles`. The inventory and corresponding Slurm scripts add it only where needed.
 - LAMMPS `in.melt` is copied from the official LAMMPS source tree: [examples/melt/in.melt](https://github.com/lammps/lammps/blob/develop/examples/melt/in.melt). The upstream 250-step input is retained unchanged.
 - ORCA's H2 input follows the ORCA 6.1 manual's minimal HF/def2-SVP example: [Running ORCA](https://www.faccts.de/docs/orca/6.1/manual/contents/quickstartguide/running.html).
 - GROMACS documents the `grompp` → `.tpr` → `mdrun` workflow in its official 2025.4 guide: [Getting started](https://manual.gromacs.org/documentation/2025.4/user-guide/getting-started.html). The tiny two-atom argon fixture here is a repository-authored, self-contained smoke input; it is not represented as an upstream tutorial file.
