@@ -10,9 +10,17 @@ After sbatch returns a real Job ID, create one record using the installed helper
 
 Use a stable workload-class label for meaningfully comparable tasks. Encode important workload identity (software/module, system scale, method/task type, and relevant model settings). Do not use a generic label such as "cp2k" for unrelated calculations.
 
-After monitoring, update the record with values from sacct and the application log:
+After submission, synchronize scheduler facts from the existing SSH alias instead of manually copying sacct fields:
 
-    python <skill-root>/scripts/hpc_job_record.py update --project-root "F:\path\to\project" --job-id 123456 --state COMPLETED --node node07 --elapsed 00:04:31 --max-rss 1800M --max-rss-scope per_task --exit-code 0:0 --application-ok yes --marker "PROGRAM ENDED AT" --stdout "input\slurm-123456.out" --stderr "input\slurm-123456.err" --result "input\H2O-64.out"
+    python <skill-root>/scripts/hpc_job_record.py sync --project-root "F:\path\to\project" --job-id 123456 --connection-alias hpc
+
+The sync command makes two read-only sacct queries: an allocation-only state/exit-code query and a step-level utilization query. It updates state, elapsed time, node list, and the largest reported per-task MaxRSS. If sacct has not indexed the job yet, it reports that condition without changing the record; rerun sync after accounting becomes available.
+
+Sync deliberately does not mark application success. After inspecting the application's normal-termination marker and required output artifacts, record that independent check:
+
+    python <skill-root>/scripts/hpc_job_record.py update --project-root "F:\path\to\project" --job-id 123456 --application-ok yes --marker "PROGRAM ENDED AT" --stdout "input\slurm-123456.out" --stderr "input\slurm-123456.err" --result "input\H2O-64.out"
+
+Use --application-ok no when the application failed, or leave the marker unknown until the log has been checked. Never infer application success from Slurm COMPLETED alone.
 
 Records are saved under <project-root>/.agents/skills/hpc-remote-workflow/.hpc/job-records/. They are local operational metadata, not calculation outputs. The nested .gitignore in the installed Skill keeps this ledger out of Git. The list command shows the ledger; show prints one JSON record.
 
