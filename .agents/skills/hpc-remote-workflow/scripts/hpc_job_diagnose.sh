@@ -10,6 +10,8 @@ usage() {
 JOB_ID="$1"; shift
 [[ "$JOB_ID" =~ ^[0-9]+(_[0-9]+)?$ ]] || usage
 command -v sacct >/dev/null 2>&1 || { echo "ERROR: sacct not found" >&2; exit 127; }
+SCAN_FILE="$(mktemp)"
+trap 'rm -f "$SCAN_FILE"' EXIT
 
 echo "=== Allocation state and request (allocation record) ==="
 sacct -X -n -P -j "$JOB_ID" --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode 2>&1 || true
