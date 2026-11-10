@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, os, re, sys, tempfile
+import argparse, hashlib, json, re, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -56,7 +56,7 @@ def load(path):
 
 def refresh_status(r):
     s = r["slurm"]
-    state = str(s.get("state", "UNKNOWN")).split("+")[0].upper()
+    state = str(s.get("state", "UNKNOWN")).split()[0].split("+")[0].upper()
     code = str(s.get("exit_code") or "")
     app_ok = r["application"].get("normal_termination")
     if state == "COMPLETED" and code in {"0:0","0"} and app_ok is True:
@@ -72,6 +72,8 @@ def refresh_status(r):
 
 def create(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
+    if min(a.nodes, a.ntasks, a.cpus_per_task) < 1:
+        raise ValueError("nodes, ntasks, and cpus-per-task must be positive integers")
     primary = file_info(a.primary_input, root)
     script = file_info(a.script, root)
     inputs, seen = [primary], {primary["path"]}
@@ -108,7 +110,7 @@ def update(a):
     path = target_path(root, a.job_id)
     r = load(path); s = r["slurm"]; app = r["application"]
     if a.state:
-        state = a.state.upper().split("+")[0]
+        state = a.state.upper().split()[0].split("+")[0]
         if state not in STATES and state != "SUBMITTED":
             raise ValueError(f"Unsupported Slurm state: {a.state}")
         s["state"] = state
@@ -118,8 +120,10 @@ def update(a):
         if value is not None: s[key] = value
     if a.memory_peak_job_gib is not None:
         if a.memory_peak_job_gib <= 0: raise ValueError("--memory-peak-job-gib must be positive")
+        if not a.memory_peak_source:
+            raise ValueError("provide --memory-peak-source sacct:TRESUsageInMax or site-monitoring")
         s["memory_peak_job_gib"] = a.memory_peak_job_gib
-        s["memory_peak_source"] = a.memory_peak_source or "user-supplied"
+        s["memory_peak_source"] = a.memory_peak_source
     if a.application_ok is not None:
         app["normal_termination"] = {"yes":True,"no":False,"unknown":None}[a.application_ok]
     for arg, key in (("marker","observed_marker"),("stdout","stdout"),
@@ -160,7 +164,7 @@ def main():
         c.add_argument("--"+name, required=True)
     c.add_argument("--input", action="append", default=[])
     c.add_argument("--workload-class", default="")
-    c.add_argument("--purpose", choices=("smoke","production","benchmark"), default="production")
+    c.add_argument("--purpose", choices=("smoke","production","benchmark"), default="smoke")
     c.add_argument("--connection-alias", default="hpc"); c.add_argument("--account", default="research")
     c.add_argument("--qos", default=""); c.add_argument("--nodes", type=int, default=1)
     c.add_argument("--ntasks", type=int, default=1); c.add_argument("--cpus-per-task", type=int, default=1)
@@ -170,7 +174,7 @@ def main():
     u.add_argument("--project-root", required=True); u.add_argument("--job-id", required=True)
     u.add_argument("--state"); u.add_argument("--node"); u.add_argument("--elapsed")
     u.add_argument("--max-rss"); u.add_argument("--max-rss-scope", choices=("per_task","whole_job","unknown"))
-    u.add_argument("--memory-peak-job-gib", type=float); u.add_argument("--memory-peak-source", default="")
+    u.add_argument("--memory-peak-job-gib", type=float); u.add_argument("--memory-peak-source", choices=("sacct:TRESUsageInMax","site-monitoring"), default="")
     u.add_argument("--exit-code"); u.add_argument("--application-ok", choices=("yes","no","unknown"))
     u.add_argument("--marker"); u.add_argument("--stdout"); u.add_argument("--stderr")
     u.add_argument("--diagnosis"); u.add_argument("--result", action="append", default=[])
