@@ -134,7 +134,11 @@ def update(a):
         if value: app[key] = value
     for result in a.result:
         item = file_info(result, root)
-        if not any(existing.get("path") == item["path"] for existing in r["results"]):
+        existing_paths = {
+            existing.get("path") if isinstance(existing, dict) else str(existing)
+            for existing in r["results"]
+        }
+        if item["path"] not in existing_paths:
             r["results"].append(item)
     r["updated_at_utc"] = now(); refresh_status(r); save(path, r)
     print(f"{path}\nstatus={r['status']}")
