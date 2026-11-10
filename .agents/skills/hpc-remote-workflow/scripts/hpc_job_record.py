@@ -33,7 +33,7 @@ def file_info(raw, root):
 def target_path(root, job_id):
     if not JOB_RE.fullmatch(job_id):
         raise ValueError(f"Invalid Slurm job ID: {job_id}")
-    return root / ".hpc" / "job-records" / (job_id.replace("_", "-") + ".json")
+    return root / ".agents" / "skills" / "hpc-remote-workflow" / ".hpc" / "job-records" / (job_id.replace("_", "-") + ".json")
 
 def save(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
