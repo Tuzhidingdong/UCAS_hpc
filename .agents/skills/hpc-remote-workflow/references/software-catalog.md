@@ -94,6 +94,19 @@ command -v mpirun
 mpirun --version
 ```
 
+
+## CP2K H2O-64 short application validation
+
+On 2026-11-10, the project owner reported a successful short Slurm run using the official local input `tests/H2O/H2O-64.inp` (test copy only; original file remained unchanged). The test copy reduced the MD length from 10 to 3 steps. Job `172047` ran on `node07`, partition `node`, account `research`, with 8 MPI tasks, 16 GB memory, and a 15-minute time limit. Slurm reported `COMPLETED`, exit code `0:0`; CP2K output contained the normal `PROGRAM ENDED AT` marker and an energy file was produced. The report states CP2K took approximately 51 seconds.
+
+This validates a short CPU/MPI application run and the upload-submit-monitor-retrieve workflow. It does not validate a full 10-step or production-length trajectory, long-time NVE stability, production performance, GPU execution, or PLUMED-coupled dynamics. PLUMED was built into the executable but was not requested by this input.
+
+Energy-drift reporting must retain the actual comparison window: the reported conserved quantity changed by approximately 0.007419893 Hartree from step 0 to step 3, and by approximately 0.000697332 Hartree from step 1 to step 3. Do not report the complete run as having <0.001 Hartree drift.
+
+A prior failed attempt (`172046`) exited `13:0` because `cp2k.psmp --version | head -n 4` was executed under `set -o pipefail`, causing SIGPIPE when `head` closed the pipe early. Do not pipe executable version output to early-closing consumers under `pipefail`; redirect output to a file or use a reader that consumes the full stream.
+
+Detailed record: [2026-11-10 CP2K H2O-64 validation](../../../../tests/validation/2026-11-10-cp2k-h2o64.md).
+
 ## Other discovered installation directories
 
 The following directories exist under `/public/software`: CP2K 2025.2 (including an oneAPI variant), ORCA 6.1.0, LAMMPS 22Jul2025, GROMACS 2025.4 variants, AMBER 24/26, QE 7.5, VASP variants, Gaussian G16, NAMD 3.0.1, GCC 8.5/13.2, Intel 2019, OpenMPI 4.1.8/5.0.9, oneAPI 2025.2, Anaconda, HDF5, and NetCDF.
