@@ -11,7 +11,7 @@ This test exercises the local-to-HPC control path without launching a scientific
 7. Read the bounded Slurm output and retrieve that small log.
 8. Verify the downloaded log exists locally.
 
-It consumes at most one CPU for approximately five seconds after it starts. It does not load CP2K, use GPUs, compile software, or touch existing project data. The remote test directory is intentionally left in place for inspection; nothing is deleted.
+It consumes at most one CPU for approximately five seconds after it starts. It does not load CP2K, use GPUs, compile software, or touch existing project data. The remote test directory is intentionally left in place for inspection; nothing is deleted. The repository's `.gitattributes` forces LF checkout for Slurm scripts, and the test explicitly normalizes its staged copy as an additional safeguard.
 
 ## Prerequisites
 
@@ -29,6 +29,9 @@ $LocalTest = "F:\cp2k practical\.hpc-smoke-test"
 New-Item -ItemType Directory -Path $LocalTest -Force | Out-Null
 Copy-Item ".\tests\smoke\payload.txt" $LocalTest
 Copy-Item ".\tests\smoke\hello-world.slurm" $LocalTest
+
+# Normalize the staged copy only; the repository source remains untouched.
+& ".\.agents\skills\hpc-remote-workflow\scripts\normalize_slurm.ps1" -Path (Join-Path $LocalTest "hello-world.slurm")
 ```
 
 ## 2. Create a unique remote test directory
