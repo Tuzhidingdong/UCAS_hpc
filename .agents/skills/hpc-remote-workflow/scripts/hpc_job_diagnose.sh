@@ -36,9 +36,13 @@ for log in "$@"; do
     continue
   fi
   printf 'size_bytes=%s\n' "$(wc -c < "$log" | tr -d ' ')"
+  # Inspect only the first 500 and last 2500 lines. tail seeks to the end of
+  # large regular files; the helper does not scan/download a complete log by default.
+  { head -n 500 "$log"; tail -n 2500 "$log"; } > "$SCAN_FILE"
+  echo "scanned_lines=first_500_plus_last_2500"
   matches="$(grep -Ein -m 12 \
     'out of memory|oom-kill|killed process|time limit|DUE TO TIME LIMIT|MPI_ABORT|PMIX ERROR|ORTE_ERROR|UCX.*ERROR|segmentation fault|segfault|floating point exception|forrtl:|cannot open|no such file|not found|permission denied|SCF run NOT converged|failed to converge|error termination|abnormally terminated|normal termination|PROGRAM ENDED AT|ORCA TERMINATED NORMALLY|Finished mdrun|JOB DONE\.|Loop time of|R_SMOKE_OK' \
-    "$log" 2>/dev/null || true)"
+    "$SCAN_FILE" 2>/dev/null || true)"
   if [[ -n "$matches" ]]; then
     printf '%s\n' "$matches"
   else
