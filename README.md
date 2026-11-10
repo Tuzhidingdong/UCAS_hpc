@@ -2,43 +2,42 @@
 
 A project-local Agent Skill for using the UCAS HPC cluster from a Windows workstation while keeping modeling, scripting, visualization, and post-processing in the local workspace.
 
-The remote cluster is treated as a **compute execution target**, not as a remote desktop or mounted drive.
+The remote cluster is a **compute execution target**, not a remote desktop or mounted drive.
 
 ## Repository layout
 
 ```text
-.agents/skills/hpc-remote-workflow/
-  SKILL.md
-  references/
-    ucas-hpc-profile.md
-    software-catalog.md
-    slurm-and-storage.md
-  scripts/
-    hpc_probe.sh
-    job_status.sh
-    log_tail.sh
-    checksum_manifest.py
-    normalize_slurm.ps1
-tests/
-  smoke/
-    README.md
-    hello-world.slurm
-    payload.txt
-.gitattributes
-  templates/
-    project-config/hpc-project.example.json
-    slurm/cp2k-2025.2-openmpi.slurm
-install.ps1
+UCAS_hpc/
+├── .agents/
+│   └── skills/
+│       └── hpc-remote-workflow/
+│           ├── SKILL.md
+│           ├── references/
+│           ├── scripts/
+│           │   ├── hpc_probe.sh
+│           │   ├── job_status.sh
+│           │   ├── log_tail.sh
+│           │   ├── checksum_manifest.py
+│           │   └── normalize_slurm.ps1
+│           └── templates/
+├── tests/
+│   └── smoke/
+│       ├── README.md
+│       ├── hello-world.slurm
+│       └── payload.txt
+├── .gitattributes
+├── install.ps1
+└── README.md
 ```
 
 ## Install into a local project
 
-Clone this repository, then run in PowerShell:
+In Windows PowerShell:
 
 ```powershell
 git clone https://github.com/Tuzhidingdong/UCAS_hpc.git
 cd UCAS_hpc
-.\install.ps1 -WorkspacePath "E:\path\to\your\local-project"
+.\\install.ps1 -WorkspacePath "F:\\path\\to\\your\\local-project"
 ```
 
 The installer copies the Skill into:
@@ -47,38 +46,55 @@ The installer copies the Skill into:
 <workspace>/.agents/skills/hpc-remote-workflow/
 ```
 
-It does not modify SSH configuration, upload files, install software, or submit jobs.
+To update an existing installation after pulling new repository changes:
+
+```powershell
+git pull origin main
+.\\install.ps1 -WorkspacePath "F:\\path\\to\\your\\local-project" -Force
+```
+
+If PowerShell blocks local script execution, the temporary process-only workaround is:
+
+```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
+```
+
+The installer only copies local Skill files. It does not modify SSH configuration, contact the HPC, upload data, install software, or submit jobs.
 
 ## Connection
 
-The workstation should have an OpenSSH config alias named `hpc` that reaches the login node through the `master` jump host. The alias has already been validated interactively by the project owner. See the Skill profile for the currently verified endpoint and account settings.
+The workstation should have an OpenSSH config alias named `hpc` that reaches the login node through the `master` jump host. This alias has been validated by the project owner.
 
 Never put a private key, password, token, or other credential in this repository.
 
-## Scope of the first release
+## End-to-end smoke test
 
-- Read-only environment discovery and status checks.
+Follow [tests/smoke/README.md](tests/smoke/README.md). The test transfers two tiny files, checks their SHA-256 digests, submits a one-CPU/five-second Slurm job, verifies the Job ID and accounting state, inspects the log, and retrieves the small scheduler log. It does not run CP2K or touch existing calculation data. The remote test directory is retained for inspection; no automatic cleanup is performed.
+
+The repository includes `.gitattributes` rules that force LF checkout for Linux shell and Slurm scripts. For scripts created or edited elsewhere on Windows, make a staging copy and use:
+
+```powershell
+.\\.agents\\skills\\hpc-remote-workflow\\scripts\\normalize_slurm.ps1 -Path ".\\.hpc-staging\\job.slurm"
+```
+
+This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-256 after normalization.
+
+## Current scope
+
+- Read-only remote discovery and status checks.
 - Explicit local-to-remote project mapping.
 - Selective file transfer with SHA-256 verification.
 - Slurm script preparation, submission, monitoring, and accounting.
 - Bounded log inspection and selective result retrieval.
 - Reuse of administrator-provided software modules, with user-managed installations as a fallback.
 
-The first validated software environment is CP2K 2025.2 with the administrator-provided OpenMPI build. No real production job is submitted by installation or probing.
+The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment has passed module and executable identity checks. The basic transfer/Slurm smoke test also passed with Job ID `172042`. This does not yet constitute a CP2K scientific calculation validation.
 
 ## Safety defaults
 
 - Never run substantial calculations on the login node.
 - Never download an entire trajectory or calculation directory by default.
 - Never delete or overwrite remote data without explicit authorization.
-- Never cancel a job without explicit authorization.
-- A user request to submit a named calculation authorizes submission only when the input, destination, partition, resource request, and job script are sufficiently determined; otherwise prepare a preview and ask only for the missing decision.
-- Do not infer GPU support from the presence of a GPU partition. Verify the executable build and runtime separately.
-
-## End-to-end smoke test
-
-After installation, follow [tests/smoke/README.md](tests/smoke/README.md). It transfers two tiny files, checks their SHA-256 digests, submits a one-CPU/five-second Slurm job, verifies the Job ID and accounting state, inspects the log, and retrieves that small log. It does not run CP2K or touch existing calculation data.
-
-The smoke-test directory is retained on the remote side for inspection; no automatic cleanup is performed.
-
-The repository includes `.gitattributes` rules for LF line endings and a PowerShell helper to normalize staged Slurm scripts before upload. This prevents common Windows CRLF/`sbatch` incompatibilities.
+- Never cancel jobs without explicit authorization.
+- Never infer GPU support from the presence of a GPU partition. Verify the exact application build and runtime separately.
+- Do not treat cluster-wide free storage as the user's personal quota.
