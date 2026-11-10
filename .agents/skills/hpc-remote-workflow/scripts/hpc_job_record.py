@@ -150,7 +150,7 @@ def parse_parsable_rows(raw, expected_fields):
     return rows
 
 def memory_sort_key(value):
-    match = re.fullmatch(r"\\s*([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTP]?)\\s*", str(value), re.I)
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTP]?)\s*", str(value), re.I)
     if not match:
         return -1.0
     unit = match.group(2).upper() or "B"
