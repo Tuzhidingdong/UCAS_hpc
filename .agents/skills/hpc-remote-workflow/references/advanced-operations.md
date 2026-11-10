@@ -4,7 +4,7 @@ This layer adds per-job run history, evidence-based resource review, targeted fa
 
 ## 1. Per-job local record
 
-After sbatch returns a real Job ID, create one record using the installed helper. Example:
+After sbatch returns a real Job ID, create one record using the installed helper. The helper defaults to purpose=smoke deliberately; specify --purpose production explicitly for a real scientific run. Example:
 
     python <skill-root>/scripts/hpc_job_record.py create --project-root "F:\path\to\project" --job-id 123456 --software CP2K --module cp2k/2025.2-openmpi --purpose production --workload-class cp2k-water-64-aimd --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/hpcdata/home/research/clwang01/projects/my-project/jobs/123456" --partition node --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 16G --time 00:30:00
 
@@ -14,7 +14,7 @@ After monitoring, update the record with values from sacct and the application l
 
     python <skill-root>/scripts/hpc_job_record.py update --project-root "F:\path\to\project" --job-id 123456 --state COMPLETED --node node07 --elapsed 00:04:31 --max-rss 1800M --max-rss-scope per_task --exit-code 0:0 --application-ok yes --marker "PROGRAM ENDED AT" --stdout "input\slurm-123456.out" --stderr "input\slurm-123456.err" --result "input\H2O-64.out"
 
-Records are saved under <project-root>/.hpc/job-records/. They are local operational metadata, not calculation outputs. Do not commit them by default; .hpc/ is ignored by Git. The list command shows the ledger; show prints one JSON record.
+Records are saved under <project-root>/.agents/skills/hpc-remote-workflow/.hpc/job-records/. They are local operational metadata, not calculation outputs. The nested .gitignore in the installed Skill keeps this ledger out of Git. The list command shows the ledger; show prints one JSON record.
 
 A run is marked PASS only when all three conditions are recorded: Slurm state COMPLETED, exit code 0:0, and application normal-termination check yes. A successful sbatch response alone is not a PASS.
 
@@ -30,7 +30,7 @@ Rules:
 - If there is no matching production history, it returns INSUFFICIENT_EVIDENCE; the Agent must not invent a resource estimate.
 - It uses the latest successful run's node/task/thread/GRES layout only as a starting reference, not as an optimized choice.
 - Wall time is based on the maximum measured elapsed time for matching runs with a configurable margin (default 1.5).
-- Memory can be estimated from a verified whole-job peak, or from MaxRSS only for a single-task job. For multi-task MPI jobs, MaxRSS is the maximum RSS of one task, not the total job memory. Unless a whole-job memory peak has been recorded from a reliable aggregate metric, the advisor withholds a numeric total-memory estimate.
+- Memory can be estimated from a verified whole-job peak recorded with source sacct:TRESUsageInMax or site-monitoring, or from MaxRSS only when every matching reference is a single-task, single-node job. For multi-task MPI jobs, MaxRSS is the maximum RSS of one task, not the total job memory. If any matching reference lacks a usable aggregate memory observation, the advisor withholds a numeric total-memory estimate.
 - Default margins are 1.30 for measured memory and 1.50 for elapsed time. They can be changed on the command line.
 - The output is advisory. It never edits SBATCH directives or submits a modified job.
 
