@@ -75,6 +75,48 @@ class JobRecordTests(unittest.TestCase):
             self.assertIn("hpc-remote-workflow", path.parts)
             self.assertTrue(str(path).endswith("778.json"))
 
+    def test_sacct_sync_parser_and_per_task_memory_order(self):
+        rows = record.parse_parsable_rows(
+            "777|COMPLETED|00:00:10|0:0|node07|\\n", 5
+        )
+        self.assertEqual(rows[0][0], "777")
+        self.assertEqual(rows[0][4], "node07")
+        self.assertGreater(record.memory_sort_key("1G"), record.memory_sort_key("900M"))
+        self.assertEqual(record.memory_sort_key("Unknown"), -1.0)
+        self.assertEqual(record.memory_sort_key("0"), 0.0)
+
+    def test_sync_updates_scheduler_but_waits_for_application_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = record.target_path(root, "777")
+            record.save(target, {
+                "schema_version": 1, "job_id": "777",
+                "slurm": {"state": "SUBMITTED", "exit_code": None},
+                "application": {"normal_termination": None},
+            })
+            responses = [
+                ("777|COMPLETED|00:00:10|0:0|node07|\\n", 5),
+                ("777.batch|COMPLETED|50M|\\n777.0|COMPLETED|120M|\\n777.extern|COMPLETED|0|\\n", 3),
+            ]
+            with patch.object(record, "ssh_sacct", side_effect=responses):
+                record.sync_record(SimpleNamespace(
+                    project_root=temp, job_id="777", connection_alias="hpc"
+                ))
+            saved = record.load(target)
+            self.assertEqual(saved["slurm"]["state"], "COMPLETED")
+            self.assertEqual(saved["slurm"]["elapsed"], "00:00:10")
+            self.assertEqual(saved["slurm"]["node_list"], "node07")
+            self.assertEqual(saved["slurm"]["max_rss"], "120M")
+            self.assertEqual(saved["slurm"]["max_rss_scope"], "per_task")
+            self.assertEqual(saved["status"], "AWAITING_APPLICATION_CHECK")
+
+    def test_job_record_path_matches_installed_skill_location(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = record.target_path(Path(temp), "778")
+            self.assertIn(".agents", path.parts)
+            self.assertIn("hpc-remote-workflow", path.parts)
+            self.assertTrue(str(path).endswith("778.json"))
+
     def test_only_explicit_regular_files_are_hashed(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
