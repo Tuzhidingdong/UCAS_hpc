@@ -35,7 +35,7 @@ The authoritative status for discovered module files is in `references/software-
 When the user asks to run this suite, execute all eligible cases in one pass rather than asking for one software at a time:
 
 1. Read this README, `manifest.tsv`, the current software catalog, and the cluster profile.
-2. Run `scripts/software_module_inventory.sh` through SSH. This is read-only and probes each module in a clean subshell; it does not submit jobs.
+2. Run the installed helper `scripts/software_module_inventory.sh` through SSH (or the source copy at the repository's top-level `scripts/software_module_inventory.sh`). This is read-only and probes each module in a clean subshell; it does not submit jobs.
 3. Do not rerun the CP2K application test already recorded as passed unless the user asks for regression testing or the CP2K module/input has changed.
 4. Submit independent jobs for every `READY` case whose module and executable pass preflight: LAMMPS, ORCA, GROMACS, and R. Submit Gaussian only if its module loads and the executable is exposed. Submit QE only after a readable `Si.pz-vbc.UPF` has been found and its origin is recorded. Do not spend a job slot on a case whose required files are absent.
 5. Keep each software case isolated in a unique remote directory, use the tested `research` account and live-valid partition, and use the resource requests in the corresponding Slurm script. Do not run calculations on the login node.
