@@ -29,7 +29,7 @@ def memory_gib(value):
     return float(m.group(1)) * scale / 1024**3
 
 def matching_records(root, software, module, workload):
-    folder = root / ".hpc" / "job-records"
+    folder = root / ".agents" / "skills" / "hpc-remote-workflow" / ".hpc" / "job-records"
     out = []
     if not folder.is_dir(): return out
     for path in folder.glob("*.json"):
