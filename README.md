@@ -13,6 +13,7 @@ UCAS_hpc/
 │       └── hpc-remote-workflow/
 │           ├── SKILL.md
 │           ├── references/
+│           ├── tests/software-smoke/   # bundled by install.ps1
 │           ├── scripts/
 │           │   ├── hpc_probe.sh
 │           │   ├── job_status.sh
@@ -21,6 +22,7 @@ UCAS_hpc/
 │           │   └── normalize_slurm.ps1
 │           └── templates/
 ├── tests/
+│   ├── software-smoke/                # source suite; copied into installed Skill
 │   └── smoke/
 │       ├── README.md
 │       ├── hello-world.slurm
@@ -59,7 +61,7 @@ If PowerShell blocks local script execution, the temporary process-only workarou
 Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass -Force
 ```
 
-The installer only copies local Skill files. It does not modify SSH configuration, contact the HPC, upload data, install software, or submit jobs.
+The installer copies the Skill, the software smoke-test inputs, and the read-only module inventory helper. It does not modify SSH configuration, contact the HPC, upload data, install software, or submit jobs.
 
 ## Connection
 
