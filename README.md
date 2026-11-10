@@ -89,13 +89,17 @@ By default, selected result files are downloaded directly into the directory con
 
 ## Batch scientific-software smoke suite
 
-The official-example-based batch validation pack is in [tests/software-smoke/README.md](tests/software-smoke/README.md). It includes ready-to-submit minimal jobs for LAMMPS, ORCA, GROMACS, and R, plus conditional Gaussian and QE cases. CP2K's short application test has already passed; AMBER, NAMD, VASP, and WRF require external input fixtures or access prerequisites before a meaningful job can be submitted.
+The official-example-based batch validation pack is in [tests/software-smoke/README.md](tests/software-smoke/README.md). The 2026-11-10 batch run passed seven applications: CP2K, LAMMPS, ORCA, GROMACS, R, Gaussian 16, and Quantum ESPRESSO. AMBER, NAMD, VASP, and WRF were correctly classified as BLOCKED because they require project input files or authorization. See the [full validation report](tests/validation/2026-11-10-software-smoke-suite.md) and [machine-readable manifest](tests/software-smoke/manifest.tsv).
 
-The suite is intended to let the Agent run eligible small jobs in one pass, record PASS/FAIL/BLOCKED per application, and revisit only failed cases. It is not a performance benchmark. The read-only module inventory helper is [scripts/software_module_inventory.sh](scripts/software_module_inventory.sh).
+The Skill now includes a local job ledger, SSH-based read-only Slurm record synchronization, evidence-based resource advice from matching production runs, bounded failure triage, and an optional staged L20 build/device probe. Local helper unit tests are in `tests/unit/`. The suite is not a performance benchmark; small smoke-test resource values are never used as production resource recommendations.
 
 ## Current scope
 
 - Read-only remote discovery and status checks.
+- Local job history with input/script SHA-256 and scheduler/application state.
+- Read-only SSH synchronization of Slurm allocation and step-level metrics.
+- Resource advice grounded only in matching successful production jobs.
+- Bounded failure diagnostics and optional L20 capability probing.
 - Explicit local-to-remote project mapping.
 - Selective file transfer with SHA-256 verification.
 - Slurm script preparation, submission, monitoring, and accounting.
