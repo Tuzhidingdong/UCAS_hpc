@@ -108,11 +108,17 @@ Do not use early-closing pipelines such as `cp2k.psmp --version | head -n 4` und
 
 ### Result retrieval
 
-- Retrieve only explicitly requested, reasonably sized outputs needed for local analysis.
-- Keep large trajectories, restart waves, checkpoints, and raw output on GPFS unless the user requests otherwise.
-- Before downloading, report the selected files and approximate sizes when available.
-- Use SCP for an explicit file list, then verify SHA-256 locally.
-- Never recursively download a whole calculation directory by default.
+**Default local destination: the directory containing the primary local input file. Do not create a separate results/output/download directory.**
+
+1. Resolve the primary input file used for the remote calculation (for example, the local `H2O-64.inp`). Set the retrieval destination to that file's parent directory. For the example `F:\\cp2k practical\\UCAS_hpc\\tests\\H2O\\H2O-64.inp`, returned files go directly into `F:\\cp2k practical\\UCAS_hpc\\tests\\H2O\\`.
+2. Put selected application outputs, energy summaries, and Slurm stdout/stderr directly in that same directory. Do not create `.hpc-results`, `results`, `output`, or another new local directory unless the user explicitly requests it.
+3. If a task has multiple input files in different directories, use the directory of the primary application input (the file passed to CP2K/LAMMPS/ORCA etc.), not the directory of an auxiliary include or coordinate file.
+4. If the original local input path is unavailable (for example, a monitoring-only request in a fresh session), consult the saved job record. If it still cannot be resolved, ask for the intended destination instead of creating a directory by guess.
+5. Keep large trajectories, restart waves, checkpoints, and raw output on GPFS unless the user requests otherwise.
+6. Before downloading, report the selected files and approximate sizes when available.
+7. Use SCP for an explicit file list, then verify SHA-256 locally.
+8. Never recursively download a whole calculation directory by default.
+9. Never overwrite an existing local file silently. If the same basename already exists, compare SHA-256 first. If identical, skip the download and report that it is already present. If different, preserve the existing file and download the remote copy under a collision-safe name in the same input directory (for example, `H2O-64.172047.out`).
 
 ## Windows-to-Linux line endings
 
