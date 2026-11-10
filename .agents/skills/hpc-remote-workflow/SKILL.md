@@ -183,12 +183,12 @@ If the remote base directory has not been agreed, do not invent one silently. As
 
 ## Current implementation limits
 
-This release provides operational guidance, discovery/status helper scripts, a project configuration template, and a CP2K Slurm template. It does not automatically infer optimal resources, install software, or guarantee performance. Validate templates against the current queue policy and the actual calculation before production use.
+This release provides operational guidance, remote discovery/status helpers, a project configuration template, a CP2K Slurm template, and a batch smoke suite for several installed applications. It does not automatically infer optimal production resources, install software, or guarantee performance. Smoke-test success only validates a minimal launch path; adapt resources and scientific settings to each real calculation.
 
  
 ## Batch software smoke validation
 
-When the user asks to validate the installed scientific software or run the repository smoke suite, use [tests/software-smoke/README.md](../../../../tests/software-smoke/README.md) and its `manifest.tsv`. This is an explicit request to run the small eligible smoke jobs in one pass; do not make the user approve each one separately.
+When the user asks to validate the installed scientific software or run the smoke suite, use the bundled `tests/software-smoke/README.md` and its `manifest.tsv`. The installer copies the repository's `tests/software-smoke` folder into the installed Skill directory, so the normal local path is `<workspace>/.agents/skills/hpc-remote-workflow/tests/software-smoke/`. When operating directly from a repository clone before installation, use the clone's `tests/software-smoke/` folder instead. This is an explicit request to run the small eligible smoke jobs in one pass; do not make the user approve each one separately.
 
 1. First run the read-only `scripts/software_module_inventory.sh` over SSH. It loads each discovered module in a fresh subshell and reports which expected executables are on PATH. Do not run calculations as part of this inventory.
 2. Review each case state in the manifest. Do not rerun CP2K H2O-64 automatically: Job `172047` already passed the short application test. Rerun it only for a requested regression or after a relevant module/input change.
