@@ -203,7 +203,7 @@ def sync_record(a):
     for row in step_rows:
         row_id, row_state, max_rss = row
         if row_id.startswith(a.job_id + ".") and not row_id.endswith(".extern"):
-            if memory_sort_key(max_rss) >= 0:
+            if memory_sort_key(max_rss) > 0:
                 step_peaks.append(max_rss)
     if step_peaks:
         peak = max(step_peaks, key=memory_sort_key)
