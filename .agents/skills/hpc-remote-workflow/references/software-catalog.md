@@ -27,7 +27,7 @@ The oneAPI path is needed by LAMMPS 22Jul2025 and QE 7.5 on this cluster. The in
 
 | Module name | Status |
 |---|---|
-| `cp2k/2025.2-openmpi` | Runtime identity validated |
+| `cp2k/2025.2-openmpi` | Runtime identity and H2O-64 short application Job 172047 PASS |
 | `cp2k/2025.2-oneapi` | Module file discovered; runtime not yet validated |
 | `lammps/22Jul2025` | Module + executable verified; official melt smoke Job 172073 PASS |
 | `orca/6.1.0` | Module + executable verified; H2 smoke Job 172080 PASS |
