@@ -1,6 +1,6 @@
 # UCAS HPC software catalog
 
-Software discovery performed on 2026-11-10. Distinguish between (a) a module file being present, (b) an executable being found after module load, and (c) a representative calculation completing successfully. CP2K 2025.2 OpenMPI has passed both runtime identity validation and one short H2O-64 Slurm application run. Other module files remain unvalidated until the batch smoke cases below pass.
+Software discovery and batch validation performed on 2026-11-10. Distinguish between (a) a module file being present, (b) an executable being found after module load, and (c) a representative calculation completing successfully. Seven applications have passed a minimal CPU Slurm run: CP2K, LAMMPS, ORCA, GROMACS, R, Gaussian 16, and Quantum ESPRESSO. AMBER, NAMD, VASP, and WRF modules/executables were found, but their application tests remain blocked by missing user inputs or authorization. Detailed evidence is in [the batch validation report](../../../../tests/validation/2026-11-10-software-smoke-suite.md).
 
 ## Module initialization
 
@@ -17,7 +17,11 @@ For non-interactive commands and batch scripts:
 source /etc/profile.d/modules.sh
 module use /public/env/modules/apps
 module use /public/env/modules/tools
+# Required by the installed LAMMPS and QE modulefiles on this cluster:
+module use /public/software/oneapi-2025.2/modulefiles
 ```
+
+The oneAPI path is needed by LAMMPS 22Jul2025 and QE 7.5 on this cluster. The inventory helper adds it conditionally when the directory exists. Do not add this path as a substitute for the module's documented dependency stack on other clusters.
 
 ## Discovered application module files
 
@@ -25,20 +29,20 @@ module use /public/env/modules/tools
 |---|---|
 | `cp2k/2025.2-openmpi` | Runtime identity validated |
 | `cp2k/2025.2-oneapi` | Module file discovered; runtime not yet validated |
-| `lammps/22Jul2025` | Module file discovered; runtime not yet validated |
-| `orca/6.1.0` | Module file discovered; runtime not yet validated |
-| `gaussian/g16` | Module file discovered; access and runtime not yet validated |
-| `gromacs/2025.4-openmpi` | Module file discovered; runtime not yet validated |
+| `lammps/22Jul2025` | Module + executable verified; official melt smoke Job 172073 PASS |
+| `orca/6.1.0` | Module + executable verified; H2 smoke Job 172080 PASS |
+| `gaussian/g16` | Research-group access and H2 smoke Job 172077 PASS |
+| `gromacs/2025.4-openmpi` | Module + executable verified; two-Ar smoke Job 172081 PASS |
 | `gromacs/2025.4-oneapi` | Module file discovered; runtime not yet validated |
-| `amber/24` | Module file discovered; runtime not yet validated |
-| `amber/26` | Module file discovered; runtime not yet validated |
-| `namd/3.0.1` | Module file discovered; runtime not yet validated |
-| `qe/7.5` | Module file discovered; runtime not yet validated |
-| `vasp/5.4.4` | Module file discovered; license/access/runtime not yet validated |
+| `amber/24` | Module + sander found; app test BLOCKED (missing topology/coordinates) |
+| `amber/26` | Module found; app test BLOCKED (missing topology/coordinates) |
+| `namd/3.0.1` | Module + namd3 found; app test BLOCKED (missing PSF/PDB/parameters) |
+| `qe/7.5` | Module + pw.x verified; Si SCF Job 172078 PASS |
+| `vasp/5.4.4` | Module + vasp_std found; app test BLOCKED (no user-authorized POTCAR) |
 | `vasp/6.4.3-vtst-sol-intel2019` | Module file discovered; license/access/runtime not yet validated |
 | `vasp/6.4.3-vtst-sol-oneapi2025.2` | Module file discovered; license/access/runtime not yet validated |
-| `R/4.5.3` | Module file discovered; runtime not yet validated |
-| `wrf/4.5.1`, `wrf/4.7.1` | Module files discovered; runtime not yet validated |
+| `R/4.5.3` | Module + Rscript verified; base-R Job 172076 PASS |
+| `wrf/4.5.1`, `wrf/4.7.1` | Module + wrf.exe found; app test BLOCKED (no case/met data) |
 | `gaussview/6.0.16`, `VESTA/3.5.8`, `VESTA/3.90.5a` | Module files discovered; primarily GUI/visualization tools |
 
 ## Discovered tool module files
@@ -106,6 +110,24 @@ Energy-drift reporting must retain the actual comparison window: the reported co
 A prior failed attempt (`172046`) exited `13:0` because `cp2k.psmp --version | head -n 4` was executed under `set -o pipefail`, causing SIGPIPE when `head` closed the pipe early. Do not pipe executable version output to early-closing consumers under `pipefail`; redirect output to a file or use a reader that consumes the full stream.
 
 Detailed record: [2026-11-10 CP2K H2O-64 validation](../../../../tests/validation/2026-11-10-cp2k-h2o64.md).
+
+## Batch application results
+
+| Software | Application evidence | Status |
+|---|---|---|
+| CP2K 2025.2/OpenMPI | Job 172047, H2O-64 3-step MD, PROGRAM ENDED AT | PASS |
+| LAMMPS 22Jul2025 | Job 172073, 250-step melt, Loop time + LAMMPS_SMOKE_OK | PASS |
+| ORCA 6.1.0 | Job 172080, H2 HF/def2-SVP, ORCA TERMINATED NORMALLY | PASS |
+| GROMACS 2025.4/OpenMPI | Job 172081, two-Ar MD, Finished mdrun | PASS |
+| R 4.5.3 | Job 172076, R_SMOKE_OK and result table written | PASS |
+| Gaussian 16 | Job 172077, Normal termination of Gaussian 16 | PASS |
+| QE 7.5 | Job 172078, JOB DONE. with the cluster-provided Si pseudo | PASS |
+| AMBER 24/26 | sander executable found; missing matched topology/coordinates | BLOCKED |
+| NAMD 3.0.1 | namd3 executable found; missing matching PSF/PDB/parameters | BLOCKED |
+| VASP variants | vasp_std found; no user-authorized POTCAR | BLOCKED |
+| WRF 4.5.1/4.7.1 | wrf.exe found; missing case and meteorological data | BLOCKED |
+
+The first GROMACS attempt (172075) failed because the MPI build did not accept `-ntmpi`; the script was corrected and only GROMACS was rerun. The first ORCA attempt (172074) failed on un-commented explanatory lines; `#` prefixes were added and only ORCA was rerun. The passing jobs above are the final validation evidence, not a production benchmark.
 
 ## Other discovered installation directories
 
