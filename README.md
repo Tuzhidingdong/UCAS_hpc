@@ -88,7 +88,7 @@ This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-2
 - Bounded log inspection and selective result retrieval.
 - Reuse of administrator-provided software modules, with user-managed installations as a fallback.
 
-The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment has passed module and executable identity checks. The basic transfer/Slurm smoke test also passed with Job ID `172042`. This does not yet constitute a CP2K scientific calculation validation.
+The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment passed module and executable identity checks. The basic transfer/Slurm smoke test passed with Job ID `172042`. A short 3-step H2O-64 CP2K MD application smoke test then passed with Job ID `172047`; see [the validation record](tests/validation/2026-11-10-cp2k-h2o64.md). This is an application-level startup and short-run validation, not evidence of long-time MD stability or production performance.
 
 ## Safety defaults
 
