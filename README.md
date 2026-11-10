@@ -21,6 +21,8 @@ UCAS_hpc/
 │           │   ├── checksum_manifest.py
 │           │   └── normalize_slurm.ps1
 │           └── templates/
+├── scripts/
+│   └── software_module_inventory.sh  # read-only module/executable inventory
 ├── tests/
 │   ├── software-smoke/                # source suite; copied into installed Skill
 │   └── smoke/
