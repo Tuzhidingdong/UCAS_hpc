@@ -1,0 +1,24 @@
+; Minimal repository-authored argon topology.
+; Self-contained test fixture: no external force-field include is required.
+
+[ defaults ]
+; nbfunc  comb-rule  gen-pairs  fudgeLJ  fudgeQQ
+1         2          yes        1.0      1.0
+
+[ atomtypes ]
+; name  mass     charge  ptype  sigma    epsilon
+Ar      39.948   0.0     A      0.3405   0.996
+
+[ moleculetype ]
+; name  nrexcl
+ARG     1
+
+[ atoms ]
+; nr  type  resnr  residue  atom  cgnr  charge  mass
+1     Ar    1      ARG      Ar    1     0.0     39.948
+
+[ system ]
+Two-atom argon Lennard-Jones smoke test
+
+[ molecules ]
+ARG 2
