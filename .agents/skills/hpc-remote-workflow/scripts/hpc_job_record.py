@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, re, sys, tempfile
+import argparse, hashlib, json, re, shlex, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -138,9 +138,94 @@ def update(a):
     print(f"{path}\nstatus={r['status']}")
     return 0
 
+def parse_parsable_rows(raw, expected_fields):
+    rows = []
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        fields = line.rstrip("|").split("|")
+        if len(fields) < expected_fields:
+            continue
+        rows.append(fields[:expected_fields])
+    return rows
+
+def memory_sort_key(value):
+    match = re.fullmatch(r"\\s*([0-9]+(?:\\.[0-9]+)?)\\s*([KMGTP]?)\\s*", str(value), re.I)
+    if not match:
+        return -1.0
+    unit = match.group(2).upper() or "B"
+    scale = {"B":1,"K":1024,"M":1024**2,"G":1024**3,"T":1024**4,"P":1024**5}[unit]
+    return float(match.group(1)) * scale
+
+def ssh_sacct(alias, job_id, allocation_only):
+    flag = "-X " if allocation_only else ""
+    if allocation_only:
+        fields = "JobIDRaw,State,Elapsed,ExitCode,NodeList"
+    else:
+        fields = "JobIDRaw,State,MaxRSS"
+    command = (
+        "sacct " + flag + "-n -P -j " + shlex.quote(job_id)
+        + " --format=" + fields
+    )
+    try:
+        result = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, command],
+            capture_output=True, text=True, timeout=35, check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise RuntimeError(f"SSH/sacct query failed: {exc}") from exc
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "no diagnostic").strip()
+        raise RuntimeError(f"Remote sacct command failed ({result.returncode}): {detail}")
+    return result.stdout, fields.count(",") + 1
+
+def sync_record(a):
+    root = Path(a.project_root).expanduser().resolve(strict=True)
+    path = target_path(root, a.job_id)
+    r = load(path)
+    allocation_raw, allocation_fields = ssh_sacct(a.connection_alias, a.job_id, True)
+    allocation_rows = parse_parsable_rows(allocation_raw, allocation_fields)
+    main = next((row for row in allocation_rows if row[0] == a.job_id), None)
+    if main is None:
+        raise RuntimeError(
+            f"No allocation row for Job ID {a.job_id}; sacct may not have indexed it yet. "
+            "Check the Job ID and try again later."
+        )
+    s = r["slurm"]
+    s["state"] = main[1].split()[0].split("+")[0].upper()
+    s["elapsed"] = main[2]
+    s["exit_code"] = main[3]
+    s["node_list"] = main[4] or None
+
+    step_raw, step_fields = ssh_sacct(a.connection_alias, a.job_id, False)
+    step_rows = parse_parsable_rows(step_raw, step_fields)
+    step_peaks = []
+    for row in step_rows:
+        row_id, row_state, max_rss = row
+        if row_id.startswith(a.job_id + ".") and not row_id.endswith(".extern"):
+            if memory_sort_key(max_rss) >= 0:
+                step_peaks.append(max_rss)
+    if step_peaks:
+        peak = max(step_peaks, key=memory_sort_key)
+        s["max_rss"] = peak
+        s["max_rss_scope"] = "per_task"
+
+    r["updated_at_utc"] = now()
+    refresh_status(r)
+    save(path, r)
+    print(f"record={path}")
+    print(f"state={s['state']}")
+    print(f"elapsed={s.get('elapsed') or '-'}")
+    print(f"node={s.get('node_list') or '-'}")
+    print(f"max_rss_per_task={s.get('max_rss') or '-'}")
+    print(f"exit_code={s.get('exit_code') or '-'}")
+    print(f"status={r['status']}")
+    print("application marker is unchanged; check the application log and run update --application-ok yes/no.")
+    return 0
+
 def list_records(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
-    folder = root / ".hpc" / "job-records"
+    folder = root / ".agents" / "skills" / "hpc-remote-workflow" / ".hpc" / "job-records"
     if not folder.is_dir():
         print("No job records found."); return 0
     rows = []
@@ -184,6 +269,11 @@ def main():
     l = sub.add_parser("list", help="List local job records")
     l.add_argument("--project-root", required=True); l.add_argument("--software")
     l.set_defaults(func=list_records)
+    y = sub.add_parser("sync", help="Read allocation and step metrics from Slurm over SSH")
+    y.add_argument("--project-root", required=True)
+    y.add_argument("--job-id", required=True)
+    y.add_argument("--connection-alias", default="hpc")
+    y.set_defaults(func=sync_record)
     s = sub.add_parser("show", help="Print one record as JSON")
     s.add_argument("--project-root", required=True); s.add_argument("--job-id", required=True)
     s.set_defaults(func=lambda a: print(json.dumps(load(target_path(Path(a.project_root).resolve(),a.job_id)), indent=2, ensure_ascii=False)) or 0)
