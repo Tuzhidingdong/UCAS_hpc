@@ -7,6 +7,9 @@ set -u
 source /etc/profile.d/modules.sh
 module use /public/env/modules/apps
 module use /public/env/modules/tools
+if [[ -d /public/software/oneapi-2025.2/modulefiles ]]; then
+    module use /public/software/oneapi-2025.2/modulefiles
+fi
 
 printf 'MODULE\tLOAD\tEXECUTABLES\n'
 
@@ -17,6 +20,9 @@ probe_module() {
         source /etc/profile.d/modules.sh
         module use /public/env/modules/apps
         module use /public/env/modules/tools
+        if [[ -d /public/software/oneapi-2025.2/modulefiles ]]; then
+            module use /public/software/oneapi-2025.2/modulefiles
+        fi
         if ! module load "$mod" >/dev/null 2>&1; then
             printf '%s\tLOAD_FAILED\t-\n' "$mod"
             exit 0
