@@ -12,7 +12,7 @@
 #SBATCH --error=slurm-%j.err
 
 set -euo pipefail
-cd "\${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"
+cd "${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"
 PROBE_SCRIPT="$PWD/hpc_gpu_build_probe.sh"
 [[ -r "$PROBE_SCRIPT" ]] || { echo "ERROR: stage hpc_gpu_build_probe.sh beside this script" >&2; exit 2; }
 bash "$PROBE_SCRIPT" all
