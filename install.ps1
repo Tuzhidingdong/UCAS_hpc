@@ -30,7 +30,27 @@ New-Item -ItemType Directory -Path $destination -Force | Out-Null
 
 Copy-Item -Path (Join-Path $source "*") -Destination $destination -Recurse -Force
 
+# Bundle the batch smoke suite inside the installed Skill so the Agent can
+# find the test inputs after installation, without depending on the clone path.
+$smokeSource = Join-Path $PSScriptRoot "tests\software-smoke"
+$smokeDestination = Join-Path $destination "tests\software-smoke"
+if (-not (Test-Path -LiteralPath $smokeSource -PathType Container)) {
+    throw "Software smoke-test source directory was not found: $smokeSource"
+}
+New-Item -ItemType Directory -Path $smokeDestination -Force | Out-Null
+Copy-Item -Path (Join-Path $smokeSource "*") -Destination $smokeDestination -Recurse -Force
+
+# Keep the read-only module inventory helper with the installed Skill scripts.
+$inventorySource = Join-Path $PSScriptRoot "scripts\software_module_inventory.sh"
+$inventoryDestination = Join-Path $destination "scripts\software_module_inventory.sh"
+if (-not (Test-Path -LiteralPath $inventorySource -PathType Leaf)) {
+    throw "Software inventory helper was not found: $inventorySource"
+}
+Copy-Item -LiteralPath $inventorySource -Destination $inventoryDestination -Force
+
 Write-Host "Installed hpc-remote-workflow to:"
 Write-Host "  $destination"
+Write-Host "Bundled software smoke suite:"
+Write-Host "  $smokeDestination"
 Write-Host ""
-Write-Host "The installer only copied local Skill files. It did not modify SSH, contact the HPC, upload data, or submit jobs."
+Write-Host "The installer only copied local Skill and test files. It did not modify SSH, contact the HPC, upload data, or submit jobs."
