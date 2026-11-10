@@ -33,13 +33,19 @@ The current measured result for each application is in [the 2026-11-10 validatio
 
 ## Agent batch workflow
 
-When the user asks to run this suite, execute all eligible cases in one pass rather than asking for one software at a time:
+When the user asks to run or revalidate this suite, batch eligible tests in one pass rather than asking about each application separately.
 
-1. Read this README, `manifest.tsv`, the current software catalog, and the cluster profile.
-2. Read the current status in manifest.tsv and the latest validation report. A PASS is terminal for routine checks: do not repeat it. A BLOCKED case remains unsubmitted until its required files or authorization are supplied. Run the installed helper scripts/software_module_inventory.sh through SSH only when module files or environment paths may have changed; this is read-only.
-3. Submit jobs only for cases that are genuinely NOT_RUN/READY and whose module, executable and required inputs pass preflight. On the first suite run this included LAMMPS, ORCA, GROMACS and R; Gaussian and QE were submitted only after the site licence and cluster Si pseudopotential prerequisites were checked. For later regression, run only the affected case.7. Follow every Job ID through `sacct` and inspect the application-level success marker. A zero Slurm exit code alone is not enough.
-8. Retrieve only small logs and expected summaries. Per the Skill, place them directly beside the primary local input file for that case; do not create a separate local results directory. Preserve existing files and use the Job-ID suffix rule on conflicts.
-9. Write a concise validation record listing each case as PASS, FAIL, or BLOCKED, with module, executable path, Job ID (if submitted), node, elapsed time, exit code, application success evidence, output paths and any corrective action.
+1. Read this README, manifest.tsv, the software catalog, and the cluster profile.
+2. Treat manifest.tsv final_status as the current source of truth. PASS is terminal for routine use; do not repeat a passing case. BLOCKED remains unsubmitted until its missing input or authorization is available.
+3. Run the read-only software_module_inventory.sh only when modules or environment paths may have changed. It loads each module in an isolated shell and does not submit jobs.
+4. Submit only cases marked NOT_RUN or READY whose module, executable, required inputs, and license checks pass. The 2026-11-10 first batch already passed LAMMPS, ORCA, GROMACS, R, Gaussian and QE; those are not routine reruns. Regress only a case affected by a relevant software/input/script change or explicit user request.
+5. Keep each test in a unique remote directory, use account research and a currently valid CPU partition, and keep resource requests small. Never run calculations on the login node.
+6. Stage only the required files. Normalize staged Slurm scripts to UTF-8/LF, verify SHA-256 on both ends, and never overwrite an existing remote directory.
+7. Submit independent eligible jobs so a single application failure does not block others. Record each returned Job ID.
+8. Synchronize scheduler facts, inspect the application-specific normal-termination marker, and verify expected outputs. Slurm COMPLETED alone is not an application PASS.
+9. Retrieve only small logs/summaries beside the corresponding primary local input. Preserve local files and apply the Job-ID suffix conflict policy. Update the manifest and validation record with PASS, FAIL, or BLOCKED plus evidence.
+
+A passing case is left alone. A failed case is diagnosed and corrected in isolation; unrelated successful scripts are not rewritten. These smoke tests do not establish scientific convergence, production suitability, MPI scaling, GPU support, or optimal production resources.
 
 ### Failure policy
 
