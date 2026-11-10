@@ -25,7 +25,7 @@ class ResourceAdvisorTests(unittest.TestCase):
     def test_only_matching_successful_production_records_are_used(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            folder = root / ".hpc" / "job-records"
+            folder = root / ".agents" / "skills" / "hpc-remote-workflow" / ".hpc" / "job-records"
             folder.mkdir(parents=True)
             common = {
                 "schema_version": 1, "software": "CP2K",
