@@ -2,16 +2,16 @@
 # Build/device capability probe. Run only inside an allocated GPU job.
 # It does not launch an application calculation or prove GPU utilization.
 set -u
-SOFTWARE="\${1:-all}"
+SOFTWARE="${1:-all}"
 case "$SOFTWARE" in all|cp2k|lammps|gromacs) ;; *)
-  echo "Usage: $0 [all|cp2k|lammacs|gromacs]" >&2; exit 2 ;;
+  echo "Usage: $0 [all|cp2k|lammps|gromacs]" >&2; exit 2 ;;
 esac
 
 echo "=== Allocation / device visibility ==="
 printf 'HOST=%s\n' "$(hostname)"
-printf 'SLURM_JOB_ID=%s\n' "\${SLURM_JOB_ID:-not-in-slurm}"
-printf 'SLURM_JOB_GPUS=%s\n' "\${SLURM_JOB_GPUS:-not-reported}"
-printf 'CUDA_VISIBLE_DEVICES=%s\n' "\${CUDA_VISIBLE_DEVICES:-not-set}"
+printf 'SLURM_JOB_ID=%s\n' "${SLURM_JOB_ID:-not-in-slurm}"
+printf 'SLURM_JOB_GPUS=%s\n' "${SLURM_JOB_GPUS:-not-reported}"
+printf 'CUDA_VISIBLE_DEVICES=%s\n' "${CUDA_VISIBLE_DEVICES:-not-set}"
 if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi -L 2>&1 || true
 else echo "nvidia-smi not found"; fi
 
@@ -37,7 +37,7 @@ probe() (
     cp2k)
       "$path" -v >"$tmp" 2>&1 || true
       grep -Ei 'CP2K version|cp2kflags|compiler:|CUDA|GPU|ACCEL' "$tmp" || true
-      if grep -Eiq 'cuda|accel' "$tmp"; then
+      if grep -Ei '^ *cp2kflags:' "$tmp" | grep -Eiq '(^|[[:space:]])cuda([[:space:]]|$)'; then
         echo "BUILD_FEATURE_HINT_PRESENT: inspect flags; not proof of device use"
       else echo "NO_GPU_BUILD_FLAG_SEEN"; fi
       ;;
