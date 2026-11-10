@@ -97,7 +97,8 @@ Use Slurm as the source of truth:
 
 - Live queue: `squeue -j JOB_ID`
 - Full job details: `scontrol show job JOB_ID`
-- Accounting after completion: `sacct -X -j JOB_ID --format=JobID,JobName,Partition,State,Elapsed,AllocCPUS,MaxRSS,ExitCode`
+- Allocation state and resource request: `sacct -X -j JOB_ID --format=JobIDRaw,JobName,Partition,State,Elapsed,AllocCPUS,ReqMem,ExitCode`
+- Step-level utilization: `sacct -j JOB_ID --format=JobIDRaw,State,Elapsed,AllocCPUS,NTasks,MaxRSS,MaxRSSNode,MaxRSSTask,ExitCode,NodeList` (do not use `-X` for utilization fields)
 - Bounded stdout/stderr: `tail -n 80 slurm-JOB_ID.out` and `tail -n 80 slurm-JOB_ID.err`
 
 A job disappearing from `squeue` does not prove success. Check `sacct` and the application log. Distinguish at least PENDING, RUNNING, COMPLETED, FAILED, TIMEOUT, OUT_OF_MEMORY, CANCELLED, and NODE_FAIL where reported. Separate scheduler failure from application-level convergence or input errors.
@@ -201,3 +202,18 @@ When the user asks to validate the installed scientific software or run the smok
 9. Record a PASS/FAIL/BLOCKED result for every manifest entry. A case that passes must be left alone in later runs. Diagnose and adjust only failed cases; do not repeatedly refine successful templates or turn this smoke suite into a benchmark.
 
 These cases validate that the cluster can load each application, launch a minimal representative calculation, and return the expected outputs. They do not prove scientific convergence, production suitability, MPI scaling, GPU support, or optimal resource settings.
+
+
+## Advanced run management, resource review, and GPU checks
+
+Read the advanced-operations.md reference when preparing real production jobs or diagnosing failures.
+
+- After sbatch returns a Job ID, create a local record with scripts/hpc_job_record.py. Store it under the project root in .hpc/job-records/; .hpc/ is Git-ignored because records can contain local paths and operational metadata. Record exact input/script SHA-256 hashes, software/module, workload class, remote directory, and requested resources.
+- Set --purpose smoke for smoke tests. Use --purpose production only for real scientific work. Assign a meaningful, repeatable --workload-class; do not mix unrelated calculations under one label.
+- Update the record after the final Slurm state and application marker are verified. A job is PASS only when Slurm is COMPLETED, ExitCode is 0:0, and the application-specific normal-termination check is true.
+- Use scripts/hpc_resource_advisor.py only when matching successful production records exist. It excludes smoke/benchmark runs, does not infer resources for an unseen workload, and never changes scripts or submits jobs. For MPI jobs, do not derive total job memory from per-task MaxRSS; record a verified aggregate whole-job peak or leave memory estimation unavailable.
+- Use scripts/hpc_job_diagnose.sh JOB_ID LOG... for bounded, read-only triage of one job and explicitly named logs. Fix the responsible layer and rerun only failed work; do not automatically increase resources or repeat numerical failures without diagnosis.
+- GPU capability has three evidence levels: device visible in an allocated GPU job, relevant application build feature present, and a representative application log proving it actually used the GPU. Only the third is an application GPU PASS. The optional templates/slurm/gpu-capability-probe.slurm consumes one L20 allocation; submit it only when the user explicitly requests GPU probing. The known CP2K OpenMPI module remains CPU-only.
+- To run local helper unit tests after syncing, use: python -m unittest discover -s tests/unit -v. These tests do not require an HPC job.
+
+For accounting, use sacct -X only for allocation state/request summaries. Query without -X to include step-level utilization. Slurm documents that utilization values can be zero when job steps are excluded, and MaxRSS is the maximum resident memory of a task, not necessarily total MPI job memory.
