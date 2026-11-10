@@ -20,7 +20,7 @@ probe() (
   source /etc/profile.d/modules.sh || { echo "MODULES_INIT_FAILED: $module_name"; exit 0; }
   module use /public/env/modules/apps >/dev/null 2>&1 || true
   module use /public/env/modules/tools >/dev/null 2>&1 || true
-  if [[ "$kind" == "lammps" && -d /public/software/oneapi-2025.2/modulefiles ]]; then
+  if [[ ( "$kind" == "lammps" || "$kind" == "cp2k-oneapi" ) && -d /public/software/oneapi-2025.2/modulefiles ]]; then
     module use /public/software/oneapi-2025.2/modulefiles >/dev/null 2>&1 || true
   fi
   echo
@@ -34,19 +34,21 @@ probe() (
   echo "executable=$path"
   tmp="$(mktemp)"
   case "$kind" in
-    cp2k)
+    cp2k|cp2k-oneapi)
       "$path" -v >"$tmp" 2>&1 || true
-      grep -Ei 'CP2K version|cp2kflags|compiler:|CUDA|GPU|ACCEL' "$tmp" || true
-      if grep -Ei '^ *cp2kflags:' "$tmp" | grep -Eiq '(^|[[:space:]])cuda([[:space:]]|$)'; then
+      grep -Ei 'CP2K version|CP2K[ _-]*flags:|compiler:|CUDA|GPU|ACCEL' "$tmp" || true
+      flags_line="$(grep -Ei '^ *CP2K[ _-]*flags:' "$tmp" || true)"
+      if printf '%s\n' "$flags_line" | grep -Eiq '(^|[^[:alnum:]_])cuda([^[:alnum:]_]|$)'; then
         echo "BUILD_FEATURE_HINT_PRESENT: inspect flags; not proof of device use"
       else echo "NO_GPU_BUILD_FLAG_SEEN"; fi
       ;;
     lammps)
       "$path" -h >"$tmp" 2>&1 || true
-      grep -Ei -A 3 'Installed packages|GPU|KOKKOS|CUDA|HIP' "$tmp" || true
-      if grep -Eiq '(^|[[:space:]])(GPU|KOKKOS)([[:space:]]|$)' "$tmp"; then
-        echo "BUILD_FEATURE_HINT_PRESENT: verify backend and L20 compatibility"
-      else echo "NO_GPU_PACKAGE_SEEN"; fi
+      package_lines="$(awk 'tolower($0) ~ /installed packages:/ { print; for (i=0; i<4; i++) if (getline) print }' "$tmp")"
+      printf '%s\n' "$package_lines"
+      if printf '%s\n' "$package_lines" | grep -Eiq '(^|[[:space:]])(GPU|KOKKOS)([[:space:]]|$)'; then
+        echo "BUILD_FEATURE_HINT_PRESENT: verify CUDA backend and L20 compatibility"
+      else echo "NO_GPU_OR_KOKKOS_PACKAGE_SEEN"; fi
       ;;
     gromacs)
       "$path" --version >"$tmp" 2>&1 || true
@@ -59,7 +61,11 @@ probe() (
   rm -f "$tmp"
 )
 
-case "$SOFTWARE" in all|cp2k) probe CP2K cp2k/2025.2-openmpi cp2k.psmp cp2k ;; esac
+case "$SOFTWARE" in all|cp2k)
+  probe "CP2K OpenMPI" cp2k/2025.2-openmpi cp2k.psmp cp2k
+  probe "CP2K oneAPI" cp2k/2025.2-oneapi cp2k.psmp cp2k-oneapi
+  ;;
+esac
 case "$SOFTWARE" in all|lammps) probe LAMMPS lammps/22Jul2025 lmp_mpi lammps ;; esac
 case "$SOFTWARE" in all|gromacs) probe GROMACS gromacs/2025.4-openmpi gmx_mpi gromacs ;; esac
 
