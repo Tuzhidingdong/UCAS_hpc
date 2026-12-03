@@ -289,6 +289,8 @@ def pipeline_response(raw_request: dict[str, Any], response: dict[str, Any]) -> 
         result["capabilities"] = response["capabilities"]
     if response.get("validation"):
         result["validation"] = response["validation"]
+    if response.get("authorization"):
+        result["authorization"] = response["authorization"]
     result["scheduler_state"] = (
         response.get("slurm", {}).get("state")
         if isinstance(response.get("slurm"), dict) else response.get("state")
@@ -847,6 +849,11 @@ def resolve_resource_profile(root: Path, calculation: dict[str, Any]) -> tuple[s
         module_name = preferred.get("cp2k", "cp2k/2025.2-openmpi") if isinstance(preferred, dict) else "cp2k/2025.2-openmpi"
     if not isinstance(module_name, str) or not re.fullmatch(r"[A-Za-z0-9_./:+-]{1,128}", module_name):
         raise RequestError("The local CP2K module identifier is invalid.")
+    if module_name != "cp2k/2025.2-openmpi":
+        raise RequestError("The selected CP2K module does not match the repository-owned 2025.2 Slurm template.")
+    output_files = profile.get("output_files", {})
+    if output_files and not isinstance(output_files, dict):
+        raise RequestError("The local resource profile output_files mapping is invalid.")
     return profile_id, profile, config, module_name
 
 
@@ -1583,9 +1590,11 @@ def reconcile(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         if supplied_key and supplied_key != record.get("idempotency_key"):
             raise RequestError("idempotency_key does not match the durable invocation reservation.")
         supplied_package = request.get("package", {})
-        supplied_sha = supplied_package.get("sha256") if isinstance(supplied_package, dict) else None
+        supplied_sha = request.get("package_sha256")
+        if not supplied_sha and isinstance(supplied_package, dict):
+            supplied_sha = supplied_package.get("sha256")
         if supplied_sha and supplied_sha != record.get("package_sha256"):
-            raise RequestError("package.sha256 does not match the durable invocation reservation.")
+            raise RequestError("package_sha256 does not match the durable invocation reservation.")
         if record.get("job_id"):
             job_request = dict(request)
             job_request["job"] = {"job_id": str(record["job_id"])}
