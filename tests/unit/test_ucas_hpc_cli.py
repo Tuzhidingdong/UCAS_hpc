@@ -420,6 +420,9 @@ class UcasCallableContractTests(unittest.TestCase):
                 return ({"state": "COMPLETED"}, cli.EXIT_OK)
             downloads = []
             def fake_run(command, **kwargs):
+                if Path(str(command[0])).name == "bash":
+                    self.assertEqual(command[1], "-n")
+                    return CompletedProcess(command, 0, "", "")
                 self.assertEqual(command[0], "scp")
                 target = Path(command[-1])
                 downloads.append(target)
@@ -450,7 +453,9 @@ class UcasCallableContractTests(unittest.TestCase):
             with self.local_settings(root):
                 with patch.object(cli, "query_existing_job", return_value=({"state": "RUNNING"}, cli.EXIT_OK)):
                     with patch.object(cli, "remote_file_digest") as digest:
-                        with patch.object(cli.subprocess, "run") as run:
+                        def fake_syntax_only(command, **kwargs):
+                            return CompletedProcess(command, 0, "", "")
+                        with patch.object(cli.subprocess, "run", side_effect=fake_syntax_only) as run:
                             response, code = cli.execute(request)
             self.assertEqual(code, cli.EXIT_BLOCKED)
             self.assertEqual(response["diagnostics"][0]["code"], "COLLECTION_REQUIRES_COMPLETED_JOB")
