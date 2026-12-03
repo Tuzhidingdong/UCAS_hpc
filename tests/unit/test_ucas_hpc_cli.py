@@ -41,6 +41,10 @@ class UcasCallableContractTests(unittest.TestCase):
                     "memory": "4G",
                     "walltime": "00:10:00",
                     "account": "research",
+                    "output_files": {
+                        "cp2k_output": {"relative_path": "cp2k.out", "format_id": "cp2k-output"},
+                        "slurm_stdout": {"relative_path": "slurm-%j.out", "format_id": "text"},
+                    },
                 }
             },
         }
@@ -624,6 +628,152 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertEqual(code, cli.EXIT_BLOCKED)
             self.assertEqual(response["diagnostics"][0]["code"], "INPUT_STAGING_FAILED")
             self.assertTrue(any("rm -rf --" in script for script in scripts))
+
+
+    def make_pipeline_request(self, root: Path, operation: str = "prepare") -> dict:
+        self.write_project_config(root)
+        input_path = root / "inputs" / "pipeline input.inp"
+        input_path.parent.mkdir(parents=True, exist_ok=True)
+        input_path.write_text("&GLOBAL\n  PROJECT pipeline_demo\n&END GLOBAL\n", encoding="utf-8")
+        package = {
+            "package_id": "pkg-native-test",
+            "calculation_operation": "cp2k.energy",
+            "resource_profile": "cp2k-test",
+            "requested_outputs": ["cp2k_output", "slurm_stdout"],
+            "inputs": [{
+                "artifact_id": "artifact:pipeline-primary",
+                "sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
+                "format_id": "cp2k-input",
+                "role": "primary_input",
+                "name": input_path.name,
+                "local_path": str(input_path),
+            }],
+            "dependencies": [],
+        }
+        digest = cli.pipeline_package_digest(package)
+        return {
+            "contract_id": "pipeline-hpc-call",
+            "contract_version": "1.0.0",
+            "backend_id": "ucas",
+            "operation": operation,
+            "invocation_id": "inv-pipeline-17-attempt-1",
+            "idempotency_key": "d" * 64,
+            "pipeline_reference": {
+                "project_run_id": "project-run-17",
+                "workflow_run_id": "workflow-run-3",
+                "task_id": "task-17",
+                "stage_id": "energy",
+            },
+            "package": package,
+            "package_sha256": digest,
+            "authorization": None,
+            "prepared_reference": None,
+            "backend_job_reference": None,
+        }
+
+    def test_pipeline_shared_contract_capabilities_response_is_compatible(self):
+        request = {
+            "contract_id": "pipeline-hpc-call",
+            "contract_version": "1.0.0",
+            "backend_id": "ucas",
+            "operation": "capabilities",
+            "invocation_id": "inv-capabilities",
+            "idempotency_key": "e" * 64,
+            "pipeline_reference": {"task_id": "capabilities", "stage_id": "capabilities"},
+            "package": None,
+            "package_sha256": None,
+            "authorization": None,
+            "prepared_reference": None,
+            "backend_job_reference": None,
+        }
+        with tempfile.TemporaryDirectory() as temp:
+            request_path = Path(temp) / "request.json"
+            request_path.write_text(json.dumps(request), encoding="utf-8")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = cli.main(["capabilities", "--request", str(request_path)])
+        self.assertEqual(code, cli.EXIT_OK)
+        response = json.loads(stdout.getvalue())
+        self.assertEqual(response["contract_id"], "pipeline-hpc-call")
+        self.assertEqual(response["contract_version"], "1.0.0")
+        self.assertEqual(response["backend_id"], "ucas")
+        self.assertEqual(response["invocation_id"], "inv-capabilities")
+        self.assertEqual(response["state"], "READY")
+        self.assertTrue({
+            "preflight", "prepare", "validate_input", "submit", "status", "reconcile", "collect"
+        }.issubset(set(response["capabilities"]["supported_operations"])))
+        self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+
+    def test_pipeline_package_identity_maps_to_backend_profile_and_ucas_template(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            raw = self.make_pipeline_request(root, "prepare")
+            with self.local_settings(root):
+                normalized = cli.normalize_pipeline_request(raw, "prepare")
+                audit = cli.validate_preflight(normalized)
+            self.assertEqual(normalized["backend_id"], "ucas_hpc")
+            self.assertEqual(normalized["invocation_ref"], raw["invocation_id"])
+            self.assertEqual(normalized["package"]["sha256"], raw["package_sha256"])
+            self.assertEqual(audit["package_sha256"], raw["package_sha256"])
+            self.assertEqual(audit["resource_profile_id"], "cp2k-test")
+            self.assertEqual(
+                [item["role"] for item in audit["outputs"]],
+                ["cp2k_output", "slurm_stdout"],
+            )
+            self.assertNotIn("script", raw["package"])
+
+    def test_pipeline_validate_input_uses_pipeline_package_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            local = self.make_validation_request(root)
+            primary = local["package"]["inputs"][0]
+            dependency = local["package"]["dependencies"][0]
+            package = {
+                "package_id": "validate-user-supplied",
+                "source_kind": "USER_SUPPLIED",
+                "calculation_operation": "cp2k.validate_input",
+                "resource_profile": "cp2k-test",
+                "requested_outputs": [],
+                "inputs": [{
+                    "artifact_id": "artifact:primary",
+                    "sha256": primary["sha256"],
+                    "format_id": primary["format_id"],
+                    "role": "primary_input",
+                    "name": Path(primary["local_path"]).name,
+                    "local_path": primary["local_path"],
+                }],
+                "dependencies": [{
+                    "reference": "artifact:basis",
+                    "sha256": dependency["sha256"],
+                    "format_id": dependency["format_id"],
+                    "role": "dependency",
+                    "name": Path(dependency["local_path"]).name,
+                    "local_path": dependency["local_path"],
+                }],
+            }
+            digest = cli.pipeline_package_digest(package)
+            raw = {
+                "contract_id": "pipeline-hpc-call",
+                "contract_version": "1.0.0",
+                "backend_id": "ucas",
+                "operation": "validate_input",
+                "invocation_id": "inv-validate-user-deck",
+                "idempotency_key": "f" * 64,
+                "pipeline_reference": {"task_id": "task-17", "workflow_run_id": "run-3", "stage_id": "validate"},
+                "package": package,
+                "package_sha256": digest,
+                "authorization": None,
+                "prepared_reference": None,
+                "backend_job_reference": None,
+            }
+            with self.local_settings(root):
+                normalized = cli.normalize_pipeline_request(raw, "validate_input")
+                manifest = cli.validate_cp2k_input_manifest(normalized)
+            self.assertEqual(normalized["calculation"]["operation"], "cp2k.validate_input")
+            self.assertEqual(manifest["package_sha256"], digest)
+            self.assertEqual(manifest["files"][0]["role"], "primary_input")
+            self.assertEqual(len(manifest["files"]), 2)
+
 
     def test_main_emits_exactly_one_json_response(self):
         with tempfile.TemporaryDirectory() as temp:
