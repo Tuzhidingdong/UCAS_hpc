@@ -212,6 +212,14 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertFalse((ledger / "invocations").exists())
             self.assertEqual(sorted(p.name for p in ledger.iterdir()), ["778.json"])
 
+    def test_confirmed_application_failure_maps_to_failed(self):
+        record = {
+            "status": "AWAITING_APPLICATION_CHECK",
+            "slurm": {"state": "COMPLETED", "exit_code": "0:0"},
+            "application": {"normal_termination": False},
+        }
+        self.assertEqual(cli.map_record_state(record), "FAILED")
+
     def test_status_rejects_unsafe_connection_alias(self):
         with tempfile.TemporaryDirectory() as temp:
             request = {
