@@ -140,7 +140,7 @@ def _pipeline_file_reference(row: dict[str, Any], *, default_role: str, dependen
         "local_path": local_path,
         "sha256": row.get("sha256"),
         "relative_path": name,
-        "role": row.get("role") or default_role,
+        "role": ("dependency" if dependency else (row.get("role") or default_role)),
         "format_id": row.get("format_id") or "",
     }
 

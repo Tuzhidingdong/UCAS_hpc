@@ -125,12 +125,18 @@ The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment passed module and executa
 
 ## Direct callable interface (contract v1.0)
 
-The installed hpc-remote-workflow Skill exposes a native JSON CLI. Pipeline sends immutable file references, the calculation operation and a backend-owned resource-profile identifier; UCAS renders the Slurm script from its repository template and local hpc-project.json.
+The installed hpc-remote-workflow Skill exposes a native JSON CLI. UCAS owns connection, module, resource profile, script rendering, staging, scheduler and result collection. Pipeline sends immutable file references plus a resource-profile identifier; it does not send Slurm scripts.
+
+UCAS-native invocation:
 
     python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py --request .\request.json
 
-Supported operations are capabilities, preflight, validate_input, prepare, submit, status, reconcile and collect. preflight is local-only. validate_input runs CP2K --version and --check in a temporary marked workspace, then removes it. prepare stages only declared files and the UCAS-rendered script. submit requires a one-time credential issued by an interactive owner approval step and persists the invocation reservation in the existing .hpc/job-records ledger before sbatch. A lost submit response becomes SUBMISSION_UNKNOWN; reconcile searches by the exact backend-generated job marker and never resubmits. collect retrieves only the immutable selected-output allowlist and returns each result's SHA-256, local path and file URI.
+Pipeline generic process invocation:
 
-Create local hpc-project.json from templates/project-config/hpc-project.example.json. Review its resource_profiles and paths before use. Do not commit the local configuration or authorization credentials.
+    python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py prepare --request .\private-request.json
 
-See docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md and the request/response schemas for the exact request digest, authorization, states, exit codes and Windows acceptance commands.
+Supported operations are capabilities, preflight, validate_input, prepare, submit, status, reconcile and collect. validate_input captures CP2K --version, executable path/SHA-256 and --check evidence in a temporary marked workspace, then removes it. prepare stages only declared inputs and the UCAS-rendered template. submit requires a one-time interactive owner credential and persists the invocation reservation in the existing .hpc/job-records ledger before sbatch. A lost submit response becomes SUBMISSION_UNKNOWN; reconcile uses the exact invocation marker and never resubmits. collect returns only declared outputs with hashes and local file URIs.
+
+For Pipeline, configure the generic pipeline_hpc_callable_v1 protocol and an argv array pointing to this CLI. Pipeline's older specialized ucas_hpc_cli_v1 consumer adapter still limits calls to capabilities/status/reconcile; use the generic process protocol until that consumer-side hard gate is revised. Keep the real hpc-project.json and authorization credential private.
+
+See docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md and the request/response schemas for exact digests, output-role mappings, owner authorization and Windows acceptance commands.

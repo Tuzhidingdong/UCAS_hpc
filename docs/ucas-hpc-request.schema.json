@@ -1,146 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/Tuzhidingdong/UCAS_hpc/blob/main/docs/ucas-hpc-request.schema.json",
-  "title": "UCAS HPC callable request v1.0",
-  "type": "object",
-  "required": [
-    "contract_version",
-    "backend_id",
-    "operation"
-  ],
-  "properties": {
-    "contract_version": {
-      "const": "1.0"
+  "title": "UCAS HPC and Pipeline native callable request",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ucasRequest"
     },
-    "backend_id": {
-      "const": "ucas_hpc"
-    },
-    "operation": {
-      "enum": [
-        "capabilities",
-        "preflight",
-        "validate_input",
-        "prepare",
-        "submit",
-        "status",
-        "reconcile",
-        "collect"
-      ]
-    },
-    "invocation_ref": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 200
-    },
-    "idempotency_key": {
-      "type": "string",
-      "minLength": 1,
-      "maxLength": 200
-    },
-    "pipeline": {
-      "type": "object",
-      "required": [
-        "task_ref",
-        "run_ref"
-      ],
-      "properties": {
-        "task_ref": {
-          "type": "string",
-          "minLength": 1
-        },
-        "run_ref": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "additionalProperties": true
-    },
-    "calculation": {
-      "type": "object",
-      "properties": {
-        "operation": {
-          "type": "string",
-          "minLength": 1
-        },
-        "resource_profile": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
-        }
-      },
-      "additionalProperties": true
-    },
-    "package": {
-      "type": "object",
-      "properties": {
-        "sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "inputs": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/fileReference"
-          }
-        },
-        "dependencies": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/fileReference"
-          }
-        },
-        "selected_outputs": {
-          "type": "array",
-          "minItems": 1,
-          "items": {
-            "$ref": "#/$defs/outputReference"
-          }
-        }
-      },
-      "additionalProperties": false
-    },
-    "authorization": {
-      "type": "object",
-      "required": [
-        "authorization_ref",
-        "credential",
-        "package_sha256",
-        "calculation_operation"
-      ],
-      "properties": {
-        "authorization_ref": {
-          "type": "string",
-          "minLength": 1
-        },
-        "credential": {
-          "type": "string",
-          "minLength": 32
-        },
-        "package_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "calculation_operation": {
-          "type": "string",
-          "minLength": 1
-        }
-      },
-      "additionalProperties": false
-    },
-    "job": {
-      "type": "object",
-      "required": [
-        "job_id"
-      ],
-      "properties": {
-        "job_id": {
-          "type": "string",
-          "pattern": "^[0-9]+(?:_[0-9]+)?$"
-        }
-      },
-      "additionalProperties": false
+    {
+      "$ref": "#/$defs/pipelineRequest"
     }
-  },
+  ],
   "$defs": {
     "fileReference": {
       "type": "object",
@@ -160,7 +29,7 @@
         "local_path": {
           "type": "string",
           "minLength": 1,
-          "description": "Local-only source path; not echoed by ordinary responses."
+          "description": "Same-workstation private source path; excluded from package digests."
         },
         "sha256": {
           "type": "string",
@@ -198,8 +67,7 @@
         "relative_path": {
           "type": "string",
           "minLength": 1,
-          "maxLength": 512,
-          "description": "Safe relative POSIX path; %j may be used for Slurm output file naming."
+          "maxLength": 512
         },
         "role": {
           "type": "string",
@@ -215,104 +83,537 @@
         }
       },
       "additionalProperties": false
-    }
-  },
-  "allOf": [
-    {
-      "if": {
-        "properties": {
-          "operation": {
-            "enum": [
-              "preflight",
-              "prepare",
-              "submit",
-              "collect"
-            ]
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "invocation_ref",
-          "idempotency_key",
-          "pipeline",
-          "calculation",
-          "package"
-        ],
-        "properties": {
-          "calculation": {
-            "required": [
-              "operation",
-              "resource_profile"
-            ]
+    },
+    "ucasRequest": {
+      "type": "object",
+      "required": [
+        "contract_version",
+        "backend_id",
+        "operation"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "backend_id": {
+          "const": "ucas_hpc"
+        },
+        "operation": {
+          "enum": [
+            "capabilities",
+            "preflight",
+            "validate_input",
+            "prepare",
+            "submit",
+            "status",
+            "reconcile",
+            "collect"
+          ]
+        },
+        "invocation_ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "pipeline": {
+          "type": "object",
+          "required": [
+            "task_ref",
+            "run_ref"
+          ],
+          "properties": {
+            "task_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "run_ref": {
+              "type": "string",
+              "minLength": 1
+            }
           },
-          "package": {
-            "required": [
-              "sha256",
-              "inputs",
-              "selected_outputs"
-            ]
-          }
-        }
-      }
-    },
-    {
-      "if": {
-        "properties": {
-          "operation": {
-            "const": "validate_input"
-          }
-        }
-      },
-      "then": {
-        "required": [
-          "invocation_ref",
-          "pipeline",
-          "calculation",
-          "package"
-        ],
-        "properties": {
-          "calculation": {
-            "required": [
-              "operation"
-            ]
+          "additionalProperties": true
+        },
+        "calculation": {
+          "type": "object",
+          "properties": {
+            "operation": {
+              "type": "string",
+              "minLength": 1
+            },
+            "resource_profile": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+            }
           },
-          "package": {
+          "additionalProperties": true
+        },
+        "package": {
+          "type": "object",
+          "properties": {
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "inputs": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/fileReference"
+              }
+            },
+            "dependencies": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/fileReference"
+              }
+            },
+            "selected_outputs": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/outputReference"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "authorization": {
+          "type": "object",
+          "required": [
+            "authorization_ref",
+            "credential",
+            "package_sha256",
+            "calculation_operation"
+          ],
+          "properties": {
+            "authorization_ref": {
+              "type": "string",
+              "minLength": 1
+            },
+            "credential": {
+              "type": "string",
+              "minLength": 32
+            },
+            "package_sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "calculation_operation": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "additionalProperties": false
+        },
+        "job": {
+          "type": "object",
+          "required": [
+            "job_id"
+          ],
+          "properties": {
+            "job_id": {
+              "type": "string",
+              "pattern": "^[0-9]+(?:_[0-9]+)?$"
+            }
+          },
+          "additionalProperties": false
+        },
+        "prepared_reference": {
+          "type": "string",
+          "minLength": 1
+        },
+        "package_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "preflight",
+                  "prepare",
+                  "submit",
+                  "collect"
+                ]
+              }
+            }
+          },
+          "then": {
             "required": [
-              "sha256",
-              "inputs"
+              "invocation_ref",
+              "idempotency_key",
+              "pipeline",
+              "calculation",
+              "package"
+            ],
+            "properties": {
+              "calculation": {
+                "required": [
+                  "operation",
+                  "resource_profile"
+                ]
+              },
+              "package": {
+                "required": [
+                  "sha256",
+                  "inputs",
+                  "selected_outputs"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "validate_input"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "invocation_ref",
+              "pipeline",
+              "calculation",
+              "package"
+            ],
+            "properties": {
+              "calculation": {
+                "required": [
+                  "operation"
+                ]
+              },
+              "package": {
+                "required": [
+                  "sha256",
+                  "inputs"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "submit"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "authorization"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "status"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "job"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "reconcile"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "invocation_ref"
             ]
           }
         }
-      }
+      ],
+      "additionalProperties": true
     },
-    {
-      "if": {
-        "properties": {
-          "operation": {
-            "const": "status"
+    "pipelineInput": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "role",
+        "local_path"
+      ],
+      "properties": {
+        "artifact_id": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "format_id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "pipelineDependency": {
+      "type": "object",
+      "required": [
+        "sha256",
+        "role",
+        "local_path"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "format_id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "pipelinePackage": {
+      "type": "object",
+      "required": [
+        "calculation_operation",
+        "resource_profile",
+        "inputs",
+        "requested_outputs"
+      ],
+      "properties": {
+        "package_id": {
+          "type": "string"
+        },
+        "calculation_operation": {
+          "type": "string",
+          "minLength": 1
+        },
+        "resource_profile": {
+          "type": "string",
+          "minLength": 1
+        },
+        "requested_outputs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/pipelineInput"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pipelineDependency"
           }
         }
       },
-      "then": {
-        "required": [
-          "job"
-        ]
-      }
+      "additionalProperties": true
     },
-    {
-      "if": {
-        "properties": {
-          "operation": {
-            "const": "reconcile"
-          }
+    "pipelineRequest": {
+      "type": "object",
+      "required": [
+        "contract_id",
+        "contract_version",
+        "backend_id",
+        "operation",
+        "invocation_id",
+        "idempotency_key",
+        "pipeline_reference"
+      ],
+      "properties": {
+        "contract_id": {
+          "const": "pipeline-hpc-call"
+        },
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "backend_id": {
+          "const": "ucas"
+        },
+        "operation": {
+          "enum": [
+            "capabilities",
+            "preflight",
+            "validate_input",
+            "prepare",
+            "submit",
+            "status",
+            "reconcile",
+            "collect"
+          ]
+        },
+        "invocation_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "idempotency_key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pipeline_reference": {
+          "type": "object",
+          "required": [
+            "task_id"
+          ],
+          "properties": {
+            "project_run_id": {
+              "type": "string"
+            },
+            "workflow_run_id": {
+              "type": "string"
+            },
+            "task_id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "stage_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": true
+        },
+        "package": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/pipelinePackage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "package_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "authorization": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "prepared_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backend_job_reference": {
+          "type": [
+            "object",
+            "string",
+            "null"
+          ]
         }
       },
-      "then": {
-        "required": [
-          "invocation_ref"
-        ]
-      }
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "enum": [
+                  "prepare",
+                  "validate_input",
+                  "submit",
+                  "collect"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "package"
+            ],
+            "properties": {
+              "package": {
+                "$ref": "#/$defs/pipelinePackage"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "operation": {
+                "const": "submit"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "authorization": {
+                "type": "object",
+                "required": [
+                  "authorization_ref",
+                  "package_sha256",
+                  "calculation_operation"
+                ],
+                "properties": {
+                  "authorization_ref": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "package_sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "calculation_operation": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "additionalProperties": true
     }
-  ]
+  }
 }

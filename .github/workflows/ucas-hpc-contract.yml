@@ -24,3 +24,5 @@ jobs:
         run: python .agents/skills/hpc-remote-workflow/scripts/ucas_hpc_cli.py --request tests/fixtures/ucas-capabilities.request.json > /tmp/ucas-response.json
       - name: Assert machine response identity
         run: python -c "import json; d=json.load(open('/tmp/ucas-response.json', encoding='utf-8')); assert d['backend_id']=='ucas_hpc' and d['state']=='READY'"
+      - name: Print sanitized capabilities response for acceptance evidence
+        run: cat /tmp/ucas-response.json
