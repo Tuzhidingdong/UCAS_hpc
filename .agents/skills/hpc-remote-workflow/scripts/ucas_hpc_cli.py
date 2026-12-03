@@ -242,7 +242,8 @@ def resolve_resource_profile(root: Path, calculation: dict[str, Any]) -> tuple[s
     if not isinstance(profiles, dict) or not isinstance(profiles.get(profile_id), dict):
         raise RequestError(f"resource_profile {profile_id!r} is not defined in the local UCAS hpc-project.json.")
     profile = dict(profiles[profile_id])
-    if profile.get("software", "cp2k").lower() != "cp2k":
+    software_name = profile.get("software", "cp2k")
+    if not isinstance(software_name, str) or software_name.lower() != "cp2k":
         raise RequestError("This callable Slurm renderer currently supports CP2K profiles only.")
     partition = profile.get("partition")
     if partition not in PARTITIONS:
@@ -495,13 +496,19 @@ def remote_file_digest(alias: str, remote_path: str) -> tuple[str | None, str | 
     if result.returncode != 0:
         return None, "REMOTE_FILE_CHECK_FAILED"
     value = (result.stdout or "").strip().splitlines()
-    return (value[-1] if value else None), None
+    if not value or value[-1] == "MISSING":
+        return None, None
+    if value[-1] == "SYMLINK":
+        return None, "REMOTE_FILE_IS_SYMLINK"
+    return value[-1], None
 
 
 def ensure_remote_workspace(alias: str, remote_dir: str, owner_token: str) -> bool:
     marker = str(PurePosixPath(remote_dir) / ".ucas-owner")
+    parent = str(PurePosixPath(remote_dir).parent)
     script = "\n".join([
         "set -euo pipefail",
+        "mkdir -p -- " + shlex.quote(parent),
         "work=" + shlex.quote(remote_dir),
         "marker=" + shlex.quote(marker),
         'if [[ -e "$work" ]]; then',
@@ -818,13 +825,10 @@ def submit(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         if not isinstance(remote_dir, str) or not isinstance(job_name, str) or not re.fullmatch(r"ucas-[0-9a-f]{24}", job_name):
             raise RequestError("The durable prepared job record is missing its validated remote workspace identity.")
         ledger = ledger_api()
-        consumed_auth = dict(stored)
-        consumed_auth["consumed_at_utc"] = utc_now()
-        _, record = ledger.update_invocation(root, audit["invocation_ref"], {
-            "state": "SUBMITTING", "status": "SUBMITTING",
-            "authorization": consumed_auth,
-            "slurm": {**record.get("slurm", {}), "state": "SUBMITTING"},
-        })
+        _, record = ledger.claim_submission(
+            root, audit["invocation_ref"], audit["package_sha256"],
+            audit["calculation_operation"], stored["authorization_ref"], utc_now(),
+        )
         primary = safe_relative_path(audit["primary_relative_path"], "primary input")
         output = safe_relative_path(audit["cp2k_output_relative_path"], "CP2K output")
         submit_script = "\n".join([
