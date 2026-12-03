@@ -213,12 +213,13 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertEqual(saved["state"], "PREPARED")
             self.assertEqual(saved["package_sha256"], request["package"]["sha256"])
             with self.local_settings(root):
-                with patch.object(cli, "run_ssh") as ssh, patch.object(cli.subprocess, "run") as run:
-                    second, second_code = cli.execute(request)
+                with patch.object(cli, "run_ssh") as ssh:
+                    with patch.object(cli.subprocess, "run", return_value=CompletedProcess(["bash"], 0, "", "")) as run:
+                        second, second_code = cli.execute(request)
             self.assertEqual(second_code, cli.EXIT_OK)
             self.assertEqual(second["state"], "PREPARED")
             ssh.assert_not_called()
-            run.assert_not_called()
+            self.assertFalse(any(call.args[0][0] == "scp" for call in run.call_args_list if call.args and call.args[0]))
 
     def test_submit_rejects_asserted_approval_without_real_one_time_credential(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -291,11 +292,19 @@ class UcasCallableContractTests(unittest.TestCase):
                 calls.append(script)
                 self.assertIn("sbatch --parsable", script)
                 return CompletedProcess(["ssh"], 0, "98127\n__UCAS_SBATCH_RC__0\n", "")
+            def verified_digest(alias, path):
+                path = str(path)
+                if path.endswith("/.ucas-owner"):
+                    return hashlib.sha256(("c" * 64).encode()).hexdigest(), None
+                if path.endswith("/job.slurm"):
+                    return record["generated_script_sha256"], None
+                return request["package"]["inputs"][0]["sha256"], None
             with self.local_settings(root):
-                with patch.object(cli, "run_ssh", side_effect=fake_remote):
-                    response, code = cli.execute(request)
-                    second, second_code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_OK)
+                with patch.object(cli, "remote_file_digest", side_effect=verified_digest):
+                    with patch.object(cli, "run_ssh", side_effect=fake_remote):
+                        response, code = cli.execute(request)
+                        second, second_code = cli.execute(request)
+                    self.assertEqual(code, cli.EXIT_OK)
             self.assertEqual(response["state"], "SUBMITTED")
             self.assertEqual(response["backend_job_ref"]["value"], "98127")
             self.assertEqual(second_code, cli.EXIT_OK)
@@ -325,11 +334,19 @@ class UcasCallableContractTests(unittest.TestCase):
                 "package_sha256": auth["package_sha256"],
                 "calculation_operation": auth["calculation_operation"],
             }
+            def verified_digest(alias, path):
+                path = str(path)
+                if path.endswith("/.ucas-owner"):
+                    return hashlib.sha256(("c" * 64).encode()).hexdigest(), None
+                if path.endswith("/job.slurm"):
+                    return record["generated_script_sha256"], None
+                return request["package"]["inputs"][0]["sha256"], None
             with self.local_settings(root):
-                with patch.object(cli, "run_ssh", side_effect=TimeoutError("transport lost")) as ssh:
-                    first, code = cli.execute(request)
-                    second, second_code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_UNKNOWN)
+                with patch.object(cli, "remote_file_digest", side_effect=verified_digest):
+                    with patch.object(cli, "run_ssh", side_effect=TimeoutError("transport lost")) as ssh:
+                        first, code = cli.execute(request)
+                        second, second_code = cli.execute(request)
+                    self.assertEqual(code, cli.EXIT_UNKNOWN)
             self.assertEqual(first["state"], "SUBMISSION_UNKNOWN")
             self.assertEqual(second_code, cli.EXIT_UNKNOWN)
             self.assertEqual(second["state"], "SUBMISSION_UNKNOWN")

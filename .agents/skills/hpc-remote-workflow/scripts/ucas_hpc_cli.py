@@ -547,6 +547,44 @@ def stage_one_file(alias: str, remote_dir: str, relative_path: str, local_path: 
         raise RequestError("A staged file failed its remote SHA-256 verification.")
 
 
+def verify_prepared_remote_workspace(alias: str, audit: dict[str, Any], record: dict[str, Any]) -> None:
+    """Re-hash the exact prepared workspace immediately before submit/collect."""
+    remote = record.get("remote")
+    if not isinstance(remote, dict):
+        raise RequestError("The UCAS prepared reservation has no remote workspace binding.")
+    remote_dir = remote.get("directory")
+    owner_token = remote.get("workspace_token")
+    key = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()
+    expected_dir = str(PurePosixPath(remote_project_directory(audit["config"])) / "jobs" / key[:32])
+    expected_job_name = "ucas-" + key[:24]
+    if remote_dir != expected_dir or remote.get("job_name") != expected_job_name:
+        raise RequestError("The prepared workspace does not match the deterministic UCAS invocation binding.")
+    if not isinstance(owner_token, str) or not re.fullmatch(r"[0-9a-f]{64}", owner_token):
+        raise RequestError("The prepared workspace ownership token is invalid.")
+    marker_sha, marker_error = remote_file_digest(alias, str(PurePosixPath(remote_dir) / ".ucas-owner"))
+    if marker_error or marker_sha != hashlib.sha256(owner_token.encode("utf-8")).hexdigest():
+        raise RequestError("The remote workspace ownership marker is missing or has changed.")
+    stored_inputs = record.get("inputs")
+    if not isinstance(stored_inputs, list) or len(stored_inputs) != len(audit["files"]):
+        raise RequestError("The prepared UCAS input manifest no longer matches the immutable package.")
+    expected_by_ref = {item["artifact_ref"]: item for item in audit["files"]}
+    for stored in stored_inputs:
+        if not isinstance(stored, dict):
+            raise RequestError("The prepared UCAS input record is invalid.")
+        expected = expected_by_ref.get(stored.get("artifact_ref"))
+        if not expected or stored.get("sha256") != expected["sha256"] or stored.get("relative_path") != expected["relative_path"]:
+            raise RequestError("The durable UCAS input record differs from the immutable package manifest.")
+        remote_path = str(PurePosixPath(remote_dir) / safe_relative_path(expected["relative_path"], "input relative_path"))
+        actual, error = remote_file_digest(alias, remote_path)
+        if error or actual != expected["sha256"]:
+            raise RequestError("A prepared remote input no longer matches the immutable package SHA-256.")
+    expected_script_sha = audit["script_sha256"]
+    if record.get("generated_script_sha256") != expected_script_sha:
+        raise RequestError("The generated UCAS Slurm script no longer matches the backend-rendered template.")
+    actual_script, script_error = remote_file_digest(alias, str(PurePosixPath(remote_dir) / "job.slurm"))
+    if script_error or actual_script != expected_script_sha:
+        raise RequestError("The staged UCAS Slurm script is missing or its SHA-256 changed.")
+
 def record_for_preparation(root: Path, audit: dict[str, Any], request: dict[str, Any], remote_dir: str,
                            job_name: str, owner_token: str, script_sha: str, script_size: int) -> dict[str, Any]:
     ledger = ledger_api()
@@ -824,6 +862,7 @@ def submit(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         job_name = remote.get("job_name")
         if not isinstance(remote_dir, str) or not isinstance(job_name, str) or not re.fullmatch(r"ucas-[0-9a-f]{24}", job_name):
             raise RequestError("The durable prepared job record is missing its validated remote workspace identity.")
+        verify_prepared_remote_workspace(alias, audit, record)
         ledger = ledger_api()
         _, record = ledger.claim_submission(
             root, audit["invocation_ref"], audit["package_sha256"],
@@ -889,7 +928,7 @@ def submit(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         response["job_record_ref"] = "ucas-hpc-job-record:" + job_id
         response["diagnostics"].append(diagnostic("UCAS_JOB_SUBMITTED", "Slurm returned a verified Job ID and the existing UCAS job-record ledger was atomically bound to it.", "info"))
         return response, EXIT_OK
-    except (RequestError, OSError, ValueError) as exc:
+    except (RequestError, OSError, ValueError, RuntimeError) as exc:
         response["diagnostics"].append(diagnostic("SUBMIT_BLOCKED", str(exc) if isinstance(exc, RequestError) else "The existing UCAS authorization or job-record state could not be verified. No sbatch command was run."))
         return response, EXIT_BLOCKED
 
@@ -1020,6 +1059,7 @@ def collect(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         primary_path = record.get("primary_input", {}).get("path")
         if not isinstance(remote_dir, str) or not isinstance(primary_path, str):
             raise RequestError("The existing UCAS job record is missing its native remote/local directory binding.")
+        verify_prepared_remote_workspace(alias, audit, record)
         destination_root = Path(primary_path).expanduser().resolve(strict=False).parent
         if not destination_root.is_dir():
             raise RequestError("The primary local input directory is unavailable; collect will not create a new directory.")
