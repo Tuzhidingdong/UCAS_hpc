@@ -98,6 +98,228 @@ def diagnostic(code: str, message: str, severity: str = "error") -> dict[str, st
     return {"code": code, "severity": severity, "message": message}
 
 
+
+def pipeline_package_digest(package: dict[str, Any]) -> str:
+    """Match Computation--pipeline package_identity() without workstation paths."""
+    inputs = package.get("inputs")
+    dependencies = package.get("dependencies", [])
+    if not isinstance(inputs, list) or not inputs or not isinstance(dependencies, list):
+        raise RequestError("Pipeline package requires non-empty inputs and an optional dependencies array.")
+    manifest = {
+        "calculation_operation": str(package.get("calculation_operation") or ""),
+        "resource_profile": str(package.get("resource_profile") or ""),
+        "requested_outputs": sorted(str(item) for item in package.get("requested_outputs", [])),
+        "inputs": [
+            {key: item.get(key) for key in ("artifact_id", "sha256", "format_id", "role")}
+            for item in inputs if isinstance(item, dict)
+        ],
+        "dependencies": [
+            {key: item.get(key) for key in ("reference", "sha256", "format_id", "role", "name")}
+            for item in dependencies if isinstance(item, dict)
+        ],
+    }
+    if not manifest["calculation_operation"] or not manifest["resource_profile"]:
+        raise RequestError("Pipeline package must declare calculation_operation and resource_profile.")
+    if len(manifest["inputs"]) != len(inputs) or len(manifest["dependencies"]) != len(dependencies):
+        raise RequestError("Pipeline package inputs/dependencies must contain only objects.")
+    for row in manifest["inputs"] + manifest["dependencies"]:
+        if not isinstance(row.get("sha256"), str) or not SHA256_RE.fullmatch(row["sha256"]):
+            raise RequestError("Every Pipeline input/dependency must carry a lowercase SHA-256.")
+    return hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+def _pipeline_file_reference(row: dict[str, Any], *, default_role: str, dependency: bool) -> dict[str, Any]:
+    local_path = row.get("local_path")
+    if not isinstance(local_path, str) or not local_path.strip():
+        raise RequestError("Pipeline package file is missing its same-workstation local_path.")
+    name = row.get("name") or Path(local_path).name
+    reference = row.get("reference") if dependency else row.get("artifact_id")
+    reference = reference or row.get("artifact_id") or row.get("reference") or ("sha256:" + str(row.get("sha256", "")))
+    return {
+        "artifact_ref": str(reference),
+        "local_path": local_path,
+        "sha256": row.get("sha256"),
+        "relative_path": name,
+        "role": row.get("role") or default_role,
+        "format_id": row.get("format_id") or "",
+    }
+
+
+def normalize_pipeline_request(raw: dict[str, Any], cli_operation: str | None = None) -> dict[str, Any]:
+    """Adapt the shared Pipeline process envelope to the UCAS-owned v1 lifecycle."""
+    if raw.get("contract_id") != "pipeline-hpc-call" or raw.get("contract_version") != "1.0.0":
+        raise RequestError("Unsupported Pipeline native callable contract identifier/version.")
+    if raw.get("backend_id") != "ucas":
+        raise RequestError("Pipeline native callable backend_id must be 'ucas'.")
+    operation = raw.get("operation")
+    if cli_operation and operation and cli_operation != operation:
+        raise RequestError("The CLI operation argument does not match the operation in the request.")
+    operation = cli_operation or operation
+    allowed = {"capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"}
+    if operation not in allowed:
+        raise RequestError("Pipeline native callable operation is missing or unsupported.")
+    invocation = raw.get("invocation_id")
+    idempotency = raw.get("idempotency_key")
+    pipeline_ref = raw.get("pipeline_reference")
+    if not isinstance(invocation, str) or not invocation.strip() or not isinstance(idempotency, str) or not idempotency.strip():
+        raise RequestError("Pipeline invocation_id and idempotency_key are required.")
+    if not isinstance(pipeline_ref, dict):
+        raise RequestError("Pipeline pipeline_reference must be an object.")
+    task_ref = pipeline_ref.get("task_id") or pipeline_ref.get("task_ref") or "capabilities"
+    run_ref = pipeline_ref.get("workflow_run_id") or pipeline_ref.get("project_run_id") or pipeline_ref.get("run_ref") or "pipeline-run"
+    request: dict[str, Any] = {
+        "contract_version": CONTRACT_VERSION,
+        "backend_id": BACKEND_ID,
+        "operation": operation,
+        "invocation_ref": invocation,
+        "idempotency_key": idempotency,
+        "pipeline": {"task_ref": str(task_ref), "run_ref": str(run_ref)},
+        "_pipeline_contract": True,
+        "_pipeline_original": raw,
+    }
+    package = raw.get("package")
+    if isinstance(package, dict):
+        calculated = pipeline_package_digest(package)
+        supplied = raw.get("package_sha256") or package.get("package_sha256")
+        if supplied is not None and supplied != calculated:
+            raise RequestError("Pipeline package_sha256 differs from the canonical immutable package identity.")
+        package_id = str(package.get("package_id") or ("pkg-" + calculated[:24]))
+        operation_name = str(package.get("calculation_operation") or "")
+        profile_id = str(package.get("resource_profile") or "")
+        internal_inputs = []
+        for index, item in enumerate(package.get("inputs", [])):
+            if not isinstance(item, dict):
+                raise RequestError("Pipeline package.inputs entries must be objects.")
+            default_role = "primary_input" if index == 0 else "input"
+            internal_inputs.append(_pipeline_file_reference(item, default_role=default_role, dependency=False))
+        internal_dependencies = []
+        for item in package.get("dependencies", []):
+            if not isinstance(item, dict):
+                raise RequestError("Pipeline package.dependencies entries must be objects.")
+            internal_dependencies.append(_pipeline_file_reference(item, default_role="dependency", dependency=True))
+        internal_package: dict[str, Any] = {
+            "sha256": calculated, "inputs": internal_inputs,
+            "dependencies": internal_dependencies, "selected_outputs": [],
+            "package_id": package_id,
+        }
+        request["calculation"] = {"operation": operation_name}
+        if profile_id:
+            request["calculation"]["resource_profile"] = profile_id
+        request["package"] = internal_package
+        request["package_sha256"] = calculated
+        request["_pipeline_package"] = package
+
+        roles = package.get("requested_outputs", [])
+        if not isinstance(roles, list) or any(not isinstance(role, str) or not role.strip() for role in roles):
+            raise RequestError("Pipeline package.requested_outputs must be an array of output roles.")
+        if operation in {"preflight", "prepare", "submit", "collect"}:
+            root, _, _ = local_connection_settings()
+            resolved_id, profile, _, _ = resolve_resource_profile(root, request["calculation"])
+            output_map = profile.get("output_files", {})
+            if not isinstance(output_map, dict):
+                raise RequestError("The local UCAS resource profile output_files mapping is invalid.")
+            descriptors = []
+            for role in roles:
+                mapping = output_map.get(role)
+                if isinstance(mapping, str):
+                    mapping = {"relative_path": mapping}
+                if not isinstance(mapping, dict):
+                    raise RequestError(f"Requested output role {role!r} is not declared in the local UCAS resource profile.")
+                descriptors.append({
+                    "artifact_ref": package_id + ":output:" + role,
+                    "relative_path": mapping.get("relative_path"),
+                    "role": role,
+                    "format_id": mapping.get("format_id", role),
+                    **({"sha256": mapping["sha256"]} if mapping.get("sha256") else {}),
+                })
+            internal_package["selected_outputs"] = descriptors
+            request["calculation"]["resource_profile"] = resolved_id
+    elif operation not in {"capabilities", "preflight"}:
+        raise RequestError(f"Pipeline {operation} requires a package object.")
+
+    authorization = raw.get("authorization")
+    if isinstance(authorization, dict):
+        request["authorization"] = dict(authorization)
+    if raw.get("prepared_reference"):
+        request["prepared_reference"] = str(raw["prepared_reference"])
+    job = raw.get("backend_job_reference")
+    if isinstance(job, dict):
+        opaque = job.get("opaque_id") or job.get("value") or job.get("job_id")
+        if isinstance(opaque, str) and JOB_ID_RE.fullmatch(opaque):
+            request["job"] = {"job_id": opaque}
+    return request
+
+
+def pipeline_response(raw_request: dict[str, Any], response: dict[str, Any]) -> dict[str, Any]:
+    """Translate a UCAS response to Pipeline's shared callable response envelope."""
+    backend_job = response.get("backend_job_ref")
+    opaque = None
+    if isinstance(backend_job, dict):
+        opaque = backend_job.get("value") or backend_job.get("job_id") or backend_job.get("opaque_id")
+    outputs = []
+    for item in response.get("outputs", []):
+        if not isinstance(item, dict):
+            continue
+        outputs.append({
+            "artifact_id": str(item.get("artifact_id") or item.get("artifact_ref") or ""),
+            "sha256": item.get("sha256"),
+            "format_id": item.get("format_id"),
+            "role": item.get("role"),
+            **({"local_path": item["local_path"]} if item.get("local_path") else {}),
+            **({"uri": item["uri"]} if item.get("uri") else {}),
+        })
+    result = {
+        "contract_id": "pipeline-hpc-call",
+        "contract_version": "1.0.0",
+        "backend_id": "ucas",
+        "operation": raw_request.get("operation"),
+        "invocation_id": raw_request.get("invocation_id"),
+        "state": response.get("state", "BLOCKED"),
+        "backend_interface_version": response.get("interface_version", CLI_VERSION),
+        "backend_workflow_revision": response.get("workflow_revision", workflow_revision()),
+        "package_sha256": response.get("package_sha256") or raw_request.get("package_sha256"),
+        "outputs": outputs,
+        "diagnostics": response.get("diagnostics", []),
+    }
+    if response.get("prepared_reference"):
+        result["prepared_reference"] = response["prepared_reference"]
+    if opaque:
+        result["job_reference"] = {"opaque_id": str(opaque)}
+    if response.get("capabilities"):
+        result["capabilities"] = response["capabilities"]
+    if response.get("validation"):
+        result["validation"] = response["validation"]
+    result["scheduler_state"] = (
+        response.get("slurm", {}).get("state")
+        if isinstance(response.get("slurm"), dict) else response.get("state")
+    )
+    result["application_state"] = (
+        "passed" if response.get("state") == "COMPLETED"
+        else "failed" if response.get("state") == "FAILED" else "unknown"
+    )
+    if response.get("state") == "COMPLETED":
+        result["application_exit_code"] = 0
+    elif response.get("state") == "FAILED":
+        result["application_exit_code"] = -1
+    return result
+
+
+def pipeline_error_response(raw_request: dict[str, Any], message: str) -> dict[str, Any]:
+    return {
+        "contract_id": "pipeline-hpc-call",
+        "contract_version": "1.0.0",
+        "backend_id": "ucas",
+        "operation": raw_request.get("operation"),
+        "invocation_id": raw_request.get("invocation_id"),
+        "state": "BLOCKED",
+        "backend_interface_version": CLI_VERSION,
+        "backend_workflow_revision": workflow_revision(),
+        "package_sha256": raw_request.get("package_sha256"),
+        "outputs": [],
+        "diagnostics": [diagnostic("PIPELINE_REQUEST_INVALID", message)],
+    }
+
+
 def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
     package = request.get("package") if isinstance(request.get("package"), dict) else {}
     input_rows = package.get("inputs", []) if isinstance(package.get("inputs", []), list) else []
@@ -330,9 +552,10 @@ def validate_cp2k_input_manifest(request: dict[str, Any]) -> dict[str, Any]:
     # Keep the request's inputs/dependencies grouping out of the digest: the portable
     # manifest is sorted by artifact reference and is independent of JSON array layout.
     digest_package = {"inputs": normalized, "selected_outputs": selected}
-    calculated = input_package_digest(digest_package, calculation)
+    pipeline_package = request.get("_pipeline_package")
+    calculated = pipeline_package_digest(pipeline_package) if isinstance(pipeline_package, dict) else input_package_digest(digest_package, calculation)
     if calculated != expected.lower():
-        raise RequestError("package.sha256 does not match the canonical input manifest digest.")
+        raise RequestError("package.sha256 does not match the canonical CP2K input package digest.")
     primary = next(row for row in normalized if row["role"] == "primary_input")
     return {
         "package_sha256": calculated,
@@ -720,9 +943,10 @@ def validate_callable_package(request: dict[str, Any], root: Path) -> dict[str, 
         "inputs": portable_rows,
         "selected_outputs": portable_outputs,
     }
-    calculated = hashlib.sha256(canonical_json(manifest)).hexdigest()
+    pipeline_package = request.get("_pipeline_package")
+    calculated = pipeline_package_digest(pipeline_package) if isinstance(pipeline_package, dict) else hashlib.sha256(canonical_json(manifest)).hexdigest()
     if calculated != expected:
-        raise RequestError("package.sha256 does not match the canonical immutable input/profile/output manifest.")
+        raise RequestError("package.sha256 does not match the canonical immutable package manifest.")
     primary = next(row for row in files if row["role"] == "primary_input")
     cp2k_output = next(row for row in outputs if row["role"] == "cp2k_output")
     return {
@@ -996,6 +1220,27 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
 
 def preflight(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
     response = response_base(request, "BLOCKED")
+    if request.get("_pipeline_contract") and not isinstance(request.get("package"), dict):
+        try:
+            root, _, _ = local_connection_settings()
+            config = load_local_project_config(root)
+            profiles = config.get("resource_profiles")
+            template = Path(__file__).resolve().parent.parent / "templates" / "slurm" / "cp2k-2025.2-openmpi.slurm"
+            if not isinstance(profiles, dict) or not profiles or not template.is_file():
+                raise RequestError("Local UCAS resource profiles or the repository-owned CP2K template are unavailable.")
+            response["state"] = "READY"
+            response["diagnostics"].append(diagnostic(
+                "UCAS_NATIVE_CALLABLE_READY",
+                "The local UCAS callable CLI, resource profiles and repository-owned CP2K template are available. No remote command was run.",
+                "info",
+            ))
+            return response, EXIT_OK
+        except (RequestError, OSError) as exc:
+            response["diagnostics"].append(diagnostic(
+                "UCAS_LOCAL_CONFIGURATION_UNAVAILABLE",
+                str(exc) if isinstance(exc, RequestError) else "The local UCAS configuration could not be read.",
+            ))
+            return response, EXIT_BLOCKED
     try:
         audit = validate_preflight(request)
     except RequestError as exc:
@@ -1031,6 +1276,9 @@ def find_prepared_record(root: Path, request: dict[str, Any], audit: dict[str, A
     ):
         if record.get(field) != expected:
             raise RequestError("The existing UCAS invocation reservation is not bound to this exact request/package.")
+    supplied_prepared = request.get("prepared_reference")
+    if supplied_prepared and supplied_prepared != prepared_reference(audit["idempotency_key"]):
+        raise RequestError("prepared_reference does not match the exact UCAS invocation reservation.")
     return path, record
 
 
@@ -1713,23 +1961,40 @@ def load_request(raw_path: str) -> dict[str, Any]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("operation", nargs="?", help="Optional operation supplied by the Pipeline argv contract")
     parser.add_argument("--request", required=True, help="UTF-8 JSON request file, or '-' to read stdin")
     parser.add_argument("--authorize", action="store_true",
                         help="issue a one-time owner credential after interactive confirmation; does not submit")
     args = parser.parse_args(argv)
+    original_request: dict[str, Any] = {}
+    pipeline_mode = False
     try:
-        request = load_request(args.request)
+        original_request = load_request(args.request)
+        pipeline_mode = original_request.get("contract_id") == "pipeline-hpc-call"
+        request = normalize_pipeline_request(original_request, args.operation) if pipeline_mode else original_request
+        if args.operation and not pipeline_mode:
+            if request.get("operation") and request["operation"] != args.operation:
+                raise RequestError("The CLI operation argument does not match the operation in the request.")
+            request["operation"] = args.operation
         response, code = issue_authorization(request) if args.authorize else execute(request)
+        if pipeline_mode:
+            response = pipeline_response(original_request, response)
     except (OSError, json.JSONDecodeError, RequestError, TypeError) as exc:
-        request = {}
-        response = response_base(request, "BLOCKED")
-        message = str(exc) if isinstance(exc, (json.JSONDecodeError, RequestError)) else "The request file could not be read."
-        response["diagnostics"].append(diagnostic("INVALID_REQUEST", message))
-        code = EXIT_INVALID_REQUEST
+        if pipeline_mode:
+            message = str(exc) if isinstance(exc, RequestError) else "The Pipeline request file could not be read."
+            response = pipeline_error_response(original_request, message)
+            code = EXIT_BLOCKED
+        else:
+            response = response_base({}, "BLOCKED")
+            message = str(exc) if isinstance(exc, (json.JSONDecodeError, RequestError)) else "The request file could not be read."
+            response["diagnostics"].append(diagnostic("INVALID_REQUEST", message))
+            code = EXIT_INVALID_REQUEST
     except Exception as exc:
-        request = {}
-        response = response_base(request, "BLOCKED")
-        response["diagnostics"].append(diagnostic("INTERNAL_INTERFACE_ERROR", type(exc).__name__))
+        if pipeline_mode:
+            response = pipeline_error_response(original_request, "The UCAS callable operation failed closed: " + type(exc).__name__)
+        else:
+            response = response_base({}, "BLOCKED")
+            response["diagnostics"].append(diagnostic("INTERNAL_INTERFACE_ERROR", type(exc).__name__))
         code = EXIT_UNKNOWN
     sys.stdout.write(json.dumps(response, ensure_ascii=False, separators=(",", ":")) + "\n")
     if response.get("diagnostics"):
@@ -1737,3 +2002,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{first.get('code')}: {first.get('message')}", file=sys.stderr)
     return code
 
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
