@@ -271,7 +271,7 @@ class UcasCallableContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             request = self.make_request(root, "submit")
-            self.create_prepared_record(root, request)
+            record = self.create_prepared_record(root, request)
             token = "one-time-owner-token"
             auth = {
                 "authorization_ref": "ucas-owner-approval:good",
@@ -318,7 +318,7 @@ class UcasCallableContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             request = self.make_request(root, "submit")
-            self.create_prepared_record(root, request)
+            record = self.create_prepared_record(root, request)
             token = "lost-response-token"
             auth = {
                 "authorization_ref": "ucas-owner-approval:lost",
@@ -398,13 +398,19 @@ class UcasCallableContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             request = self.make_request(root, "collect")
-            self.create_prepared_record(root, request, state="SUBMITTED", job_id="98129")
+            record = self.create_prepared_record(root, request, state="SUBMITTED", job_id="98129")
             output_bytes = {
                 "cp2k.out": b"CP2K output fixture\n",
                 "slurm-98129.out": b"Slurm stdout fixture\n",
             }
             hashes = {name: hashlib.sha256(data).hexdigest() for name, data in output_bytes.items()}
             def fake_remote_digest(alias, remote_path):
+                if remote_path.endswith("/.ucas-owner"):
+                    return hashlib.sha256(("c" * 64).encode()).hexdigest(), None
+                if remote_path.endswith("/job.slurm"):
+                    return record["generated_script_sha256"], None
+                if Path(remote_path).name == "cp2k input.inp":
+                    return request["package"]["inputs"][0]["sha256"], None
                 return hashes[Path(remote_path).name], None
             def fake_status(req, *, reconciliation):
                 return ({"state": "COMPLETED"}, cli.EXIT_OK)
