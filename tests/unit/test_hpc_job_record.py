@@ -117,5 +117,37 @@ class JobRecordTests(unittest.TestCase):
                 record.file_info(".", root)
 
 
+    def test_callable_submission_claim_is_single_use_and_digest_bound(self):
+        with tempfile.TemporaryDirectory() as temp:
+            reservation = {
+                "invocation_ref": "invocation-claim",
+                "idempotency_key": "idem-claim",
+                "package_sha256": "b" * 64,
+                "calculation_operation": "cp2k.energy",
+                "record_kind": "callable_invocation",
+                "state": "PREPARED",
+                "status": "PREPARED",
+                "authorization": {
+                    "authorization_ref": "owner-ref",
+                    "consumed_at_utc": None,
+                },
+                "slurm": {"state": "PREPARED"},
+            }
+            record.reserve_invocation(temp, reservation)
+            _, claimed = record.claim_submission(
+                temp, "invocation-claim", "b" * 64, "cp2k.energy",
+                "owner-ref", "2026-12-03T00:00:00+00:00",
+            )
+            self.assertEqual(claimed["state"], "SUBMITTING")
+            self.assertEqual(
+                claimed["authorization"]["consumed_at_utc"],
+                "2026-12-03T00:00:00+00:00",
+            )
+            with self.assertRaises(ValueError):
+                record.claim_submission(
+                    temp, "invocation-claim", "b" * 64, "cp2k.energy",
+                    "owner-ref", "2026-12-03T00:00:01+00:00",
+                )
+
 if __name__ == "__main__":
     unittest.main()

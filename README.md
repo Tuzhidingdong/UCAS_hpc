@@ -125,14 +125,12 @@ The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment passed module and executa
 
 ## Direct callable interface (contract v1.0)
 
-The installed `hpc-remote-workflow` Skill includes a machine-callable entry point:
+The installed hpc-remote-workflow Skill exposes a native JSON CLI. Pipeline sends immutable file references, the calculation operation and a backend-owned resource-profile identifier; UCAS renders the Slurm script from its repository template and local hpc-project.json.
 
-```powershell
-python .\\.agents\\skills\\hpc-remote-workflow\\scripts\\ucas_hpc_cli.py --request .\\request.json
-```
+    python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py --request .\request.json
 
-It emits exactly one versioned JSON object on stdout and human diagnostics on stderr. The currently executable operations are `capabilities`, local read-only `preflight`, `status` for a known job record, and read-only `reconcile` when the exact Slurm Job ID is already known. Status delegates to the existing `hpc_job_record.py` helper and its existing `.hpc/job-records` ledger; no second ledger is created.
+Supported operations are capabilities, preflight, validate_input, prepare, submit, status, reconcile and collect. preflight is local-only. validate_input runs CP2K --version and --check in a temporary marked workspace, then removes it. prepare stages only declared files and the UCAS-rendered script. submit requires a one-time credential issued by an interactive owner approval step and persists the invocation reservation in the existing .hpc/job-records ledger before sbatch. A lost submit response becomes SUBMISSION_UNKNOWN; reconcile searches by the exact backend-generated job marker and never resubmits. collect retrieves only the immutable selected-output allowlist and returns each result's SHA-256, local path and file URI.
 
-`prepare`, `submit`, and `collect` deliberately return typed `BLOCKED` responses. The existing Skill has no reusable machine-callable staging/collection helper, no complete generic programmatic script-preparation surface, and no machine-enforceable owner-authorization plus pre-submit idempotency/uncertain-submission reconciliation path. A claimed approval object alone is not accepted as authorization. The CLI therefore does not call `scp` or `sbatch` and will not blindly retry an uncertain submission.
+Create local hpc-project.json from templates/project-config/hpc-project.example.json. Review its resource_profiles and paths before use. Do not commit the local configuration or authorization credentials.
 
-See [the v1.0 contract](docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md), [request schema](docs/ucas-hpc-request.schema.json), and [response schema](docs/ucas-hpc-response.schema.json). For a parent process, invoke Python with an argument array; do not construct a shell command string. Local project paths and connection settings stay in the request's local `runtime` object and are never echoed in responses.
+See docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md and the request/response schemas for the exact request digest, authorization, states, exit codes and Windows acceptance commands.

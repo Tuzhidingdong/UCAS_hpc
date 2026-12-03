@@ -48,6 +48,26 @@ if (-not (Test-Path -LiteralPath $inventorySource -PathType Leaf)) {
 }
 Copy-Item -LiteralPath $inventorySource -Destination $inventoryDestination -Force
 
+
+# Verify that the installed callable runtime includes the existing ledger and UCAS template.
+$requiredCallableFiles = @(
+    (Join-Path $destination "scripts\ucas_hpc_cli.py"),
+    (Join-Path $destination "scripts\hpc_job_record.py"),
+    (Join-Path $destination "templates\slurm\cp2k-2025.2-openmpi.slurm"),
+    (Join-Path $destination "templates\project-config\hpc-project.example.json")
+)
+foreach ($requiredFile in $requiredCallableFiles) {
+    if (-not (Test-Path -LiteralPath $requiredFile -PathType Leaf)) {
+        throw "The installed callable runtime is incomplete: $requiredFile"
+    }
+}
+
+# Copy a sanitized local configuration starter without overwriting existing user data.
+$workspaceExample = Join-Path $WorkspacePath "hpc-project.example.json"
+if (-not (Test-Path -LiteralPath $workspaceExample -PathType Leaf)) {
+    Copy-Item -LiteralPath (Join-Path $destination "templates\project-config\hpc-project.example.json") -Destination $workspaceExample
+}
+
 Write-Host "Installed hpc-remote-workflow to:"
 Write-Host "  $destination"
 Write-Host "Bundled software smoke suite:"
@@ -58,7 +78,7 @@ Write-Host "The installer only copied local Skill and test files. It did not mod
 
 # Copy the versioned callable-interface contract beside the installed Skill.
 $contractSource = Join-Path $PSScriptRoot "docs"
-$contractDestination = Join-Path $destination "references\\contracts"
+$contractDestination = Join-Path $destination "references\contracts"
 $contractFiles = @(
     "UCAS_HPC_CALLABLE_INTERFACE_V1.md",
     "ucas-hpc-request.schema.json",
@@ -73,5 +93,9 @@ foreach ($contractFile in $contractFiles) {
     Copy-Item -LiteralPath $sourceFile -Destination (Join-Path $contractDestination $contractFile) -Force
 }
 
+Write-Host "Local resource-profile example:"
+Write-Host "  $workspaceExample"
+Write-Host "Create hpc-project.json from this example and review its resource profile before use."
+Write-Host ""
 Write-Host "Callable-interface contract:"
 Write-Host "  $contractDestination"

@@ -34,11 +34,19 @@ Expected account and host: `clwang01@login`. A password prompt or authentication
 
 ## Machine-callable interface
 
-When a parent process (for example, Computation--pipeline) needs a direct machine call, use this repository's `scripts/ucas_hpc_cli.py` with the versioned JSON contract. In the repository, the contract lives at `../../../docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md`; the installer copies it and both schemas into `references/contracts/` in the installed Skill. Do not invoke OpenCode or another Agent runtime as an intermediary.
+The native child-process entry point is scripts/ucas_hpc_cli.py; the repository contract is ../../../docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md. The installer copies the CLI, hpc_job_record.py, repository Slurm template and contract schemas into the installed Skill. Parent processes must use an argv array and shell=False; do not route through OpenCode or another Agent runtime.
 
-The CLI is the source of truth for the operations it advertises: `capabilities`, local `preflight`, known-job `status`, and known-job read-only `reconcile`; status/reconciliation must reuse the existing `scripts/hpc_job_record.py` ledger.
+The supported operations are capabilities, preflight, validate_input, prepare, submit, status, reconcile and collect.
 
-The interface deliberately fails closed for `prepare`, `submit`, and `collect` until this Skill has a callable staging/collection implementation and a machine-enforceable authorization + idempotency + uncertain-submit reconciliation gate. A valid request field is not itself proof of owner approval. Never work around a typed `BLOCKED` or `SUBMISSION_UNKNOWN` response by calling `scp`/`sbatch` from the parent process or by blindly resubmitting. For interactive user-directed operations, follow the UCAS workflow instructions below; the direct machine interface does not yet automate those steps.
+- Pipeline sends immutable input/dependency references, calculation.operation, the UCAS calculation.resource_profile identifier and selected-output descriptors. It never sends a generated Slurm script or backend connection/account settings.
+- preflight resolves the local hpc-project.json profile and renders the repository-owned CP2K Slurm template without remote side effects.
+- validate_input stages only explicitly named CP2K inputs into a unique owner-marked temporary directory, verifies remote hashes, captures --version and executable SHA-256, runs cp2k.psmp --check, and cleans only that marker-owned directory. It never calls sbatch.
+- prepare stages declared files plus the backend-rendered script and persists invocation_ref/idempotency_key reservation in the existing .hpc/job-records ledger.
+- submit requires a one-time owner credential. Issue it separately from an interactive terminal using ucas_hpc_cli.py --request submit-request.json --authorize; inspect the displayed exact package digest and calculation operation and type the shown phrase. The credential expires in ten minutes, is accepted once, and is stored only as a SHA-256 digest in the local job record. A JSON APPROVED flag is not sufficient.
+- A timeout or disconnected submit response becomes SUBMISSION_UNKNOWN. Call reconcile with the same exact invocation_ref; it searches the unique backend-generated Slurm job name. It never calls sbatch or retries uncertain work.
+- collect retrieves only the output allowlist stored in the immutable package and returns a verified SHA-256 plus a local file URI.
+
+All callable lifecycle records live in the existing hpc_job_record.py directory and schema; do not create a parallel job ledger. A response with BLOCKED or SUBMISSION_UNKNOWN must not be bypassed by calling SCP/Slurm from the parent process or by reusing the same idempotency key for a different package. Keep local hpc-project.json and authorization credentials private.
 
 ## Task routing
 

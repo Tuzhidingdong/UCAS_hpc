@@ -3,27 +3,255 @@
   "$id": "https://github.com/Tuzhidingdong/UCAS_hpc/blob/main/docs/ucas-hpc-response.schema.json",
   "title": "UCAS HPC callable response v1.0",
   "type": "object",
-  "required": ["contract_version", "backend_id", "interface_version", "workflow_revision", "operation", "state", "diagnostics", "outputs"],
+  "required": [
+    "contract_version",
+    "backend_id",
+    "interface_version",
+    "workflow_revision",
+    "operation",
+    "state",
+    "diagnostics",
+    "outputs"
+  ],
   "properties": {
-    "contract_version": {"const": "1.0"},
-    "backend_id": {"const": "ucas_hpc"},
-    "interface_version": {"type": "string"},
-    "workflow_revision": {"type": "string"},
-    "operation": {"type": "string"},
-    "invocation_ref": {"type": ["string", "null"]},
+    "contract_version": {
+      "const": "1.0"
+    },
+    "backend_id": {
+      "const": "ucas_hpc"
+    },
+    "interface_version": {
+      "type": "string"
+    },
+    "workflow_revision": {
+      "type": "string"
+    },
+    "operation": {
+      "type": "string"
+    },
+    "invocation_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "idempotency_key": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "pipeline": {
-      "type": ["object", "null"],
-      "properties": {"task_ref": {"type": ["string", "null"]}, "run_ref": {"type": ["string", "null"]}},
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "task_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
       "additionalProperties": false
     },
-    "state": {"enum": ["READY", "VALIDATED", "PREPARED", "SUBMITTED", "PENDING", "RUNNING", "AWAITING_VALIDATION", "COMPLETED", "FAILED", "SUBMISSION_UNKNOWN", "BLOCKED", "UNKNOWN"]},
-    "backend_job_ref": {"type": ["object", "null"]},
-    "job_record_ref": {"type": ["string", "null"]},
-    "package_sha256": {"type": ["string", "null"]},
-    "input_digests": {"type": "array", "items": {"type": "object", "required": ["artifact_ref", "sha256"], "properties": {"artifact_ref": {"type": ["string", "null"]}, "sha256": {"type": ["string", "null"]}}, "additionalProperties": false}},
-    "outputs": {"type": "array"},
-    "diagnostics": {"type": "array", "items": {"type": "object", "required": ["code", "severity", "message"], "properties": {"code": {"type": "string"}, "severity": {"enum": ["info", "warning", "error"]}, "message": {"type": "string"}}, "additionalProperties": false}},
-    "observed_at_utc": {"type": "string"}
+    "state": {
+      "enum": [
+        "READY",
+        "VALIDATED",
+        "PREPARED",
+        "SUBMITTED",
+        "PENDING",
+        "RUNNING",
+        "AWAITING_VALIDATION",
+        "COMPLETED",
+        "FAILED",
+        "SUBMISSION_UNKNOWN",
+        "BLOCKED",
+        "UNKNOWN"
+      ]
+    },
+    "backend_job_ref": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "job_record_ref": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "prepared_reference": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "package_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "resource_profile_id": {
+      "type": "string"
+    },
+    "script_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "input_digests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "artifact_ref",
+          "sha256"
+        ],
+        "properties": {
+          "artifact_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "artifact_ref": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "format_id": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "local_path": {
+            "type": "string"
+          },
+          "uri": {
+            "type": "string",
+            "pattern": "^file://"
+          }
+        },
+        "required": [
+          "artifact_ref",
+          "role",
+          "format_id",
+          "sha256"
+        ],
+        "additionalProperties": true
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "code",
+          "severity",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "warning",
+              "error"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "observed_at_utc": {
+      "type": "string"
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "cp2k_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cp2k_version_evidence": {
+          "type": "string"
+        },
+        "cp2k_executable_path": {
+          "type": "string"
+        },
+        "cp2k_executable_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "cp2k_check_status": {
+          "enum": [
+            "not_run",
+            "passed",
+            "failed"
+          ]
+        },
+        "cp2k_check_output": {
+          "type": "string"
+        },
+        "staged_file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "temporary_workspace_cleaned": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "capabilities": {
+      "type": "object"
+    }
   },
   "additionalProperties": true
 }

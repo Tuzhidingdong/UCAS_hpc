@@ -3,91 +3,316 @@
   "$id": "https://github.com/Tuzhidingdong/UCAS_hpc/blob/main/docs/ucas-hpc-request.schema.json",
   "title": "UCAS HPC callable request v1.0",
   "type": "object",
-  "required": ["contract_version", "backend_id", "operation"],
+  "required": [
+    "contract_version",
+    "backend_id",
+    "operation"
+  ],
   "properties": {
-    "contract_version": {"const": "1.0"},
-    "backend_id": {"const": "ucas_hpc"},
-    "operation": {"enum": ["capabilities", "preflight", "prepare", "submit", "status", "reconcile", "collect"]},
-    "invocation_ref": {"type": "string", "minLength": 1, "maxLength": 200},
+    "contract_version": {
+      "const": "1.0"
+    },
+    "backend_id": {
+      "const": "ucas_hpc"
+    },
+    "operation": {
+      "enum": [
+        "capabilities",
+        "preflight",
+        "validate_input",
+        "prepare",
+        "submit",
+        "status",
+        "reconcile",
+        "collect"
+      ]
+    },
+    "invocation_ref": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "idempotency_key": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
     "pipeline": {
       "type": "object",
+      "required": [
+        "task_ref",
+        "run_ref"
+      ],
       "properties": {
-        "task_ref": {"type": "string", "minLength": 1},
-        "run_ref": {"type": "string", "minLength": 1}
+        "task_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "run_ref": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "required": ["task_ref", "run_ref"],
       "additionalProperties": true
     },
     "calculation": {
       "type": "object",
-      "required": ["operation", "resource_profile"],
       "properties": {
-        "operation": {"type": "string", "minLength": 1},
+        "operation": {
+          "type": "string",
+          "minLength": 1
+        },
         "resource_profile": {
-          "type": "object",
-          "required": ["partition", "nodes", "ntasks", "cpus_per_task", "memory", "walltime"],
-          "properties": {
-            "partition": {"enum": ["node", "fat", "gpu"]},
-            "nodes": {"type": "integer", "minimum": 1},
-            "ntasks": {"type": "integer", "minimum": 1},
-            "cpus_per_task": {"type": "integer", "minimum": 1},
-            "memory": {"type": "string", "minLength": 1},
-            "walltime": {"type": "string", "minLength": 1}
-          },
-          "additionalProperties": true
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,64}$"
         }
       },
       "additionalProperties": true
     },
     "package": {
       "type": "object",
-      "required": ["sha256", "inputs", "script"],
       "properties": {
-        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"},
-        "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/fileReference"}},
-        "script": {"$ref": "#/$defs/fileReference"},
-        "selected_outputs": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "inputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/fileReference"
+          }
+        },
+        "dependencies": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/fileReference"
+          }
+        },
+        "selected_outputs": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/outputReference"
+          }
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "authorization": {
       "type": "object",
-      "required": ["reference", "decision", "operation", "package_sha256"],
+      "required": [
+        "authorization_ref",
+        "credential",
+        "package_sha256",
+        "calculation_operation"
+      ],
       "properties": {
-        "reference": {"type": "string", "minLength": 1},
-        "decision": {"const": "APPROVED"},
-        "operation": {"const": "submit"},
-        "package_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+        "authorization_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "credential": {
+          "type": "string",
+          "minLength": 32
+        },
+        "package_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "calculation_operation": {
+          "type": "string",
+          "minLength": 1
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     },
     "job": {
       "type": "object",
-      "required": ["job_id"],
-      "properties": {"job_id": {"type": "string", "pattern": "^[0-9]+(_[0-9]+)?$"}},
-      "additionalProperties": true
-    },
-    "runtime": {
-      "type": "object",
-      "required": ["project_root"],
+      "required": [
+        "job_id"
+      ],
       "properties": {
-        "project_root": {"type": "string", "minLength": 1},
-        "connection_alias": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+        "job_id": {
+          "type": "string",
+          "pattern": "^[0-9]+(?:_[0-9]+)?$"
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   },
   "$defs": {
     "fileReference": {
       "type": "object",
-      "required": ["artifact_ref", "local_path", "sha256"],
+      "required": [
+        "artifact_ref",
+        "local_path",
+        "sha256",
+        "relative_path",
+        "role",
+        "format_id"
+      ],
       "properties": {
-        "artifact_ref": {"type": "string", "minLength": 1},
-        "local_path": {"type": "string", "minLength": 1, "description": "Local-only path; never returned in a response."},
-        "sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
+        "artifact_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "local_path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Local-only source path; not echoed by ordinary responses."
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "format_id": {
+          "type": "string",
+          "maxLength": 128
+        }
       },
-      "additionalProperties": true
+      "additionalProperties": false
+    },
+    "outputReference": {
+      "type": "object",
+      "required": [
+        "artifact_ref",
+        "relative_path",
+        "role",
+        "format_id"
+      ],
+      "properties": {
+        "artifact_ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "relative_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "description": "Safe relative POSIX path; %j may be used for Slurm output file naming."
+        },
+        "role": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{0,31}$"
+        },
+        "format_id": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "additionalProperties": false
     }
   },
-  "additionalProperties": true
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "enum": [
+              "preflight",
+              "prepare",
+              "submit",
+              "collect"
+            ]
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "invocation_ref",
+          "idempotency_key",
+          "pipeline",
+          "calculation",
+          "package"
+        ],
+        "properties": {
+          "calculation": {
+            "required": [
+              "operation",
+              "resource_profile"
+            ]
+          },
+          "package": {
+            "required": [
+              "sha256",
+              "inputs",
+              "selected_outputs"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "validate_input"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "invocation_ref",
+          "pipeline",
+          "calculation",
+          "package"
+        ],
+        "properties": {
+          "calculation": {
+            "required": [
+              "operation"
+            ]
+          },
+          "package": {
+            "required": [
+              "sha256",
+              "inputs"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "status"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "job"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "operation": {
+            "const": "reconcile"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "invocation_ref"
+        ]
+      }
+    }
+  ]
 }
