@@ -754,7 +754,7 @@ class UcasCallableContractTests(unittest.TestCase):
                     "reference": "artifact:basis",
                     "sha256": dependency["sha256"],
                     "format_id": dependency["format_id"],
-                    "role": "dependency",
+                    "role": "BASIS_MOLOPT",
                     "name": Path(dependency["local_path"]).name,
                     "local_path": dependency["local_path"],
                 }],
@@ -780,6 +780,7 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertEqual(normalized["calculation"]["operation"], "cp2k.validate_input")
             self.assertEqual(manifest["package_sha256"], digest)
             self.assertEqual(manifest["files"][0]["role"], "primary_input")
+            self.assertEqual(manifest["files"][1]["role"], "dependency")
             self.assertEqual(len(manifest["files"]), 2)
 
 
