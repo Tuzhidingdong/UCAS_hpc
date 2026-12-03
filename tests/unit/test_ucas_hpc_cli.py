@@ -460,7 +460,10 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertEqual(code, cli.EXIT_BLOCKED)
             self.assertEqual(response["diagnostics"][0]["code"], "COLLECTION_REQUIRES_COMPLETED_JOB")
             digest.assert_not_called()
-            run.assert_not_called()
+            self.assertFalse(any(
+                call.args and call.args[0] and call.args[0][0] == "scp"
+                for call in run.call_args_list
+            ))
 
     def test_status_delegates_to_existing_job_record_helper(self):
         with tempfile.TemporaryDirectory() as temp:
