@@ -1421,7 +1421,7 @@ def submit(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
     response = response_base(request, "BLOCKED")
     try:
         root, alias, _ = local_connection_settings()
-        audit = validate_callable_package(request, root)
+        audit = validate_preflight(request)
         _, record = find_prepared_record(root, request, audit)
         if record.get("job_id"):
             response.update(response_for_record(request, record, "SUBMITTED"))
@@ -1642,7 +1642,7 @@ def collect(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
     created_paths: list[Path] = []
     try:
         root, alias, _ = local_connection_settings()
-        audit = validate_callable_package(request, root)
+        audit = validate_preflight(request)
         _, record = find_prepared_record(root, request, audit)
         job_id = record.get("job_id")
         if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
