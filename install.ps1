@@ -54,3 +54,24 @@ Write-Host "Bundled software smoke suite:"
 Write-Host "  $smokeDestination"
 Write-Host ""
 Write-Host "The installer only copied local Skill and test files. It did not modify SSH, contact the HPC, upload data, or submit jobs."
+
+
+# Copy the versioned callable-interface contract beside the installed Skill.
+$contractSource = Join-Path $PSScriptRoot "docs"
+$contractDestination = Join-Path $destination "references\\contracts"
+$contractFiles = @(
+    "UCAS_HPC_CALLABLE_INTERFACE_V1.md",
+    "ucas-hpc-request.schema.json",
+    "ucas-hpc-response.schema.json"
+)
+New-Item -ItemType Directory -Path $contractDestination -Force | Out-Null
+foreach ($contractFile in $contractFiles) {
+    $sourceFile = Join-Path $contractSource $contractFile
+    if (-not (Test-Path -LiteralPath $sourceFile -PathType Leaf)) {
+        throw "Callable-interface contract file was not found: $sourceFile"
+    }
+    Copy-Item -LiteralPath $sourceFile -Destination (Join-Path $contractDestination $contractFile) -Force
+}
+
+Write-Host "Callable-interface contract:"
+Write-Host "  $contractDestination"
