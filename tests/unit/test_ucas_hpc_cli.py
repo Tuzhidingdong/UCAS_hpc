@@ -5,8 +5,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from subprocess import CompletedProcess
 from unittest.mock import patch
@@ -20,166 +22,421 @@ spec.loader.exec_module(cli)
 
 
 class UcasCallableContractTests(unittest.TestCase):
-    def make_request(self, root: Path) -> dict:
-        input_path = root / "input.inp"
-        input_path.write_text("&GLOBAL\n  PROJECT demo\n&END GLOBAL\n", encoding="utf-8")
-        script_path = root / "job.slurm"
-        script_path.write_text(
-            "#!/bin/bash\n#SBATCH --partition=node\n#SBATCH --nodes=1\n#SBATCH --ntasks=1\n"
-            "#SBATCH --cpus-per-task=1\n#SBATCH --mem=4G\n#SBATCH --time=00:10:00\n"
-            "set -e\necho UCAS_TEST\n",
-            encoding="utf-8",
-            newline="\n",
-        )
-        inputs = [{
-            "artifact_ref": "artifact:input-1",
-            "local_path": str(input_path),
-            "sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
-        }]
-        script = {
-            "artifact_ref": "artifact:script-1",
-            "local_path": str(script_path),
-            "sha256": hashlib.sha256(script_path.read_bytes()).hexdigest(),
-        }
-        calculation = {
-            "operation": "cp2k-energy",
-            "resource_profile": {
-                "partition": "node", "nodes": 1, "ntasks": 1,
-                "cpus_per_task": 1, "memory": "4G", "walltime": "00:10:00",
+    def write_project_config(self, root: Path) -> None:
+        config = {
+            "schema_version": 1,
+            "connection_alias": "hpc",
+            "slurm": {"account": "research"},
+            "storage": {"remote_project_root": "/sanitized/ucas/projects"},
+            "project": {"remote_directory": "/sanitized/ucas/projects/demo"},
+            "software": {"preferred_modules": {"cp2k": "cp2k/2025.2-openmpi"}},
+            "resource_profiles": {
+                "cp2k-test": {
+                    "software": "cp2k",
+                    "template": "cp2k-2025.2-openmpi.slurm",
+                    "partition": "node",
+                    "nodes": 1,
+                    "ntasks": 1,
+                    "cpus_per_task": 1,
+                    "memory": "4G",
+                    "walltime": "00:10:00",
+                    "account": "research",
+                }
             },
         }
-        package = {
-            "inputs": inputs,
-            "script": script,
-            "selected_outputs": ["energy.out", "slurm.log"],
+        (root / "hpc-project.json").write_text(json.dumps(config), encoding="utf-8")
+
+    def package_sha256(self, calculation: dict, package: dict) -> str:
+        rows = []
+        for item in package["inputs"] + package.get("dependencies", []):
+            rows.append({
+                "artifact_ref": item["artifact_ref"],
+                "sha256": item["sha256"].lower(),
+                "relative_path": item["relative_path"],
+                "role": item["role"],
+                "format_id": item.get("format_id"),
+            })
+        rows.sort(key=lambda row: (row["artifact_ref"], row["relative_path"]))
+        manifest = {
+            "calculation_operation": calculation["operation"],
+            "resource_profile": calculation["resource_profile"],
+            "inputs": rows,
+            "selected_outputs": sorted(package["selected_outputs"], key=lambda row: (row["artifact_ref"], row["relative_path"])),
         }
-        package["sha256"] = cli.package_digest(package, calculation)
+        return hashlib.sha256(cli.canonical_json(manifest)).hexdigest()
+
+    def make_request(self, root: Path, operation: str = "preflight") -> dict:
+        self.write_project_config(root)
+        input_path = root / "inputs" / "cp2k input.inp"
+        input_path.parent.mkdir(parents=True, exist_ok=True)
+        input_path.write_text("&GLOBAL\n  PROJECT demo\n&END GLOBAL\n", encoding="utf-8")
+        input_row = {
+            "artifact_ref": "artifact:primary",
+            "local_path": str(input_path),
+            "sha256": hashlib.sha256(input_path.read_bytes()).hexdigest(),
+            "relative_path": "inputs/cp2k input.inp",
+            "role": "primary_input",
+            "format_id": "cp2k-input",
+        }
+        calculation = {"operation": "cp2k.energy", "resource_profile": "cp2k-test"}
+        package = {
+            "inputs": [input_row],
+            "dependencies": [],
+            "selected_outputs": [
+                {"artifact_ref": "artifact:cp2k-output", "relative_path": "cp2k.out",
+                 "role": "cp2k_output", "format_id": "cp2k-output"},
+                {"artifact_ref": "artifact:slurm-stdout", "relative_path": "slurm-%j.out",
+                 "role": "slurm_stdout", "format_id": "text"},
+            ],
+        }
+        package["sha256"] = self.package_sha256(calculation, package)
         return {
             "contract_version": "1.0",
             "backend_id": "ucas_hpc",
-            "operation": "preflight",
+            "operation": operation,
             "invocation_ref": "pipeline-run:task-17:attempt-1",
+            "idempotency_key": "idem-task17-attempt1",
             "pipeline": {"task_ref": "task-17", "run_ref": "run-3"},
             "calculation": calculation,
             "package": package,
         }
 
-    def test_capabilities_describe_supported_and_blocked_operations(self):
+    def local_settings(self, root: Path):
+        return patch.object(cli, "local_connection_settings",
+                            return_value=(root, "hpc", "cp2k/2025.2-openmpi"))
+
+    def create_prepared_record(self, root: Path, request: dict, *, state: str = "PREPARED", job_id: str | None = None):
+        with self.local_settings(root):
+            audit = cli.validate_preflight(request)
+        audit["alias"] = "hpc"
+        remote_dir = "/sanitized/ucas/projects/demo/jobs/" + hashlib.sha256(
+            request["idempotency_key"].encode()
+        ).hexdigest()[:32]
+        job_name = "ucas-" + hashlib.sha256(request["idempotency_key"].encode()).hexdigest()[:24]
+        record = cli.record_for_preparation(
+            root, audit, request, remote_dir, job_name, "c" * 64,
+            audit["script_sha256"], len(audit["rendered_script"]),
+        )
+        record["state"] = state
+        record["status"] = state
+        record["slurm"]["state"] = "SUBMITTED" if state == "SUBMITTED" else "UNKNOWN"
+        ledger = cli.ledger_api()
+        path, record, _ = ledger.reserve_invocation(root, record)
+        if job_id:
+            _, record = ledger.update_invocation(root, request["invocation_ref"], {
+                "job_id": job_id, "state": "SUBMITTED", "status": "SUBMITTED",
+                "slurm": {**record["slurm"], "state": "SUBMITTED"},
+            })
+            _, record = ledger.bind_invocation_job(root, request["invocation_ref"], job_id)
+        return record
+
+    def test_capabilities_advertise_full_native_lifecycle(self):
         response, code = cli.execute({
             "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "capabilities"
         })
-        self.assertEqual(code, 0)
+        self.assertEqual(code, cli.EXIT_OK)
         self.assertEqual(response["state"], "READY")
-        self.assertTrue(response["capabilities"]["status"]["supported"])
-        self.assertFalse(response["capabilities"]["submit"]["supported"])
-        self.assertFalse(response["capabilities"]["prepare"]["supported"])
+        self.assertTrue(response["capabilities"]["prepare"]["supported"])
+        self.assertTrue(response["capabilities"]["submit"]["supported"])
+        self.assertTrue(response["capabilities"]["collect"]["supported"])
+        self.assertTrue(response["capabilities"]["reconcile"]["never_resubmits"])
+        self.assertIn("validate_input", response["capabilities"]["supported_operations"])
 
-    def test_preflight_validates_immutable_files_and_canonical_package_digest(self):
+    def test_preflight_renders_backend_owned_template_without_script_input_or_remote_calls(self):
         with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            response, code = cli.execute(request)
+            root = Path(temp)
+            request = self.make_request(root)
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh") as ssh:
+                    response, code = cli.execute(request)
             self.assertEqual(code, cli.EXIT_OK)
             self.assertEqual(response["state"], "VALIDATED")
             self.assertEqual(response["package_sha256"], request["package"]["sha256"])
-            self.assertEqual(response["files_verified"], 2)
-            self.assertEqual(len(response["input_digests"]), 1)
+            self.assertEqual(response["resource_profile_id"], "cp2k-test")
+            self.assertEqual(response["files_verified"], 1)
+            self.assertRegex(response["script_sha256"], r"^[0-9a-f]{64}$")
+            self.assertNotIn("script", request["package"])
+            ssh.assert_not_called()
 
-    def test_preflight_rejects_digest_mismatch(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            request["package"]["inputs"][0]["sha256"] = "0" * 64
-            request["operation"] = "preflight"
-            response, code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_BLOCKED)
-            self.assertEqual(response["state"], "BLOCKED")
-            self.assertEqual(response["diagnostics"][0]["code"], "PREFLIGHT_VALIDATION_FAILED")
-
-    def test_preflight_rejects_partial_or_unresolved_slurm_script(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            script_path = Path(request["package"]["script"]["local_path"])
-            script_path.write_text("#!/bin/bash\necho @@MISSING@@\n", encoding="utf-8")
-            request["package"]["script"]["sha256"] = hashlib.sha256(script_path.read_bytes()).hexdigest()
-            request["package"]["sha256"] = cli.package_digest(request["package"], request["calculation"])
-            response, code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_BLOCKED)
-            self.assertIn("SBATCH", response["diagnostics"][0]["message"])
-
-    def test_preflight_never_contacts_remote_host(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            with patch.object(cli.subprocess, "run", return_value=CompletedProcess([], 0, "", "")) as run:
-                response, code = cli.execute(request)
-            self.assertEqual(response["state"], "VALIDATED")
-            self.assertFalse(any(
-                call.args and isinstance(call.args[0], list)
-                and call.args[0] and str(call.args[0][0]).lower() in {"ssh", "scp", "sbatch"}
-                for call in run.call_args_list
-            ))
-
-    def test_submit_fails_closed_even_with_exact_digest_authorization(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            request["operation"] = "submit"
-            request["authorization"] = {
-                "reference": "owner-approval-123", "decision": "APPROVED",
-                "operation": "submit", "package_sha256": request["package"]["sha256"],
-            }
-            with patch.object(cli.subprocess, "run") as run:
-                response, code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_BLOCKED)
-            self.assertEqual(response["state"], "BLOCKED")
-            self.assertEqual(response["diagnostics"][0]["code"], "SAFE_SUBMISSION_NOT_IMPLEMENTED")
-            self.assertFalse(any(
-                call.args and isinstance(call.args[0], list)
-                and "sbatch" in [str(x).lower() for x in call.args[0]]
-                for call in run.call_args_list
-            ))
-
-    def test_repeated_submit_invocation_stays_blocked_without_remote_side_effects(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            request["operation"] = "submit"
-            request["authorization"] = {
-                "reference": "owner-approval-repeat", "decision": "APPROVED",
-                "operation": "submit", "package_sha256": request["package"]["sha256"],
-            }
-            with patch.object(cli.subprocess, "run") as run:
-                first, first_code = cli.execute(request)
-                second, second_code = cli.execute(request)
-            self.assertEqual(first_code, cli.EXIT_BLOCKED)
-            self.assertEqual(second_code, cli.EXIT_BLOCKED)
-            self.assertEqual(first["state"], "BLOCKED")
-            self.assertEqual(second["state"], "BLOCKED")
-            run.assert_not_called()
-
-    def test_submit_rejects_missing_or_mismatched_authorization(self):
-        request = {
-            "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "submit",
-            "package": {"sha256": "a" * 64},
-        }
-        response, code = cli.execute(request)
-        self.assertEqual(code, cli.EXIT_BLOCKED)
-        self.assertEqual(response["diagnostics"][0]["code"], "AUTHORIZATION_BINDING_INVALID")
-
-    def test_reconcile_without_job_id_stays_unknown_and_never_resubmits(self):
-        request = {
-            "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "reconcile",
-            "invocation_ref": "pipeline-run:task-17:attempt-1",
-        }
-        with patch.object(cli.subprocess, "run") as run:
-            response, code = cli.execute(request)
-        self.assertEqual(code, cli.EXIT_UNKNOWN)
-        self.assertEqual(response["state"], "SUBMISSION_UNKNOWN")
-        self.assertEqual(response["diagnostics"][0]["code"], "INVOCATION_LOOKUP_NOT_AVAILABLE")
-        self.assertEqual(run.call_count, 0)
-
-    def test_status_delegates_to_existing_job_record_helper_not_a_new_ledger(self):
+    def test_preflight_rejects_input_digest_mismatch(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            ledger = root / ".agents/skills/hpc-remote-workflow/.hpc/job-records"
-            ledger.mkdir(parents=True)
-            (ledger / "778.json").write_text(json.dumps({
+            request = self.make_request(root)
+            request["package"]["inputs"][0]["sha256"] = "0" * 64
+            with self.local_settings(root):
+                response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "PREFLIGHT_VALIDATION_FAILED")
+
+    def test_preflight_rejects_unknown_resource_profile(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root)
+            request["calculation"]["resource_profile"] = "pipeline-made-up-profile"
+            with self.local_settings(root):
+                response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertIn("not defined", response["diagnostics"][0]["message"])
+
+    def test_prepare_stages_only_declared_files_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "prepare")
+            with self.local_settings(root):
+                audit = cli.validate_preflight(request)
+            expected = {str(Path(audit["files"][0]["local_path"]).name): audit["files"][0]["sha256"],
+                        "job.slurm": audit["script_sha256"]}
+            counts = {}
+            def fake_digest(alias, remote_path):
+                name = Path(remote_path).name
+                counts[name] = counts.get(name, 0) + 1
+                return (None, None) if counts[name] == 1 else (expected[name], None)
+            def fake_remote(alias, script, timeout=60):
+                self.assertNotIn("sbatch", script.lower())
+                return CompletedProcess(["ssh"], 0, "", "")
+            scp_calls = []
+            def fake_run(command, **kwargs):
+                if command and command[0] == "scp":
+                    scp_calls.append(command)
+                return CompletedProcess(command, 0, "", "")
+            with self.local_settings(root):
+                with patch.object(cli, "ensure_remote_workspace", return_value=True):
+                    with patch.object(cli, "remote_file_digest", side_effect=fake_digest):
+                        with patch.object(cli, "run_ssh", side_effect=fake_remote):
+                            with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                                response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "PREPARED")
+            self.assertEqual(len(scp_calls), 2)
+            ledger = cli.ledger_api()
+            _, saved = ledger.find_invocation(root, invocation_ref=request["invocation_ref"])
+            self.assertEqual(saved["state"], "PREPARED")
+            self.assertEqual(saved["package_sha256"], request["package"]["sha256"])
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh") as ssh, patch.object(cli.subprocess, "run") as run:
+                    second, second_code = cli.execute(request)
+            self.assertEqual(second_code, cli.EXIT_OK)
+            self.assertEqual(second["state"], "PREPARED")
+            ssh.assert_not_called()
+            run.assert_not_called()
+
+    def test_submit_rejects_asserted_approval_without_real_one_time_credential(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "submit")
+            self.create_prepared_record(root, request)
+            request["authorization"] = {
+                "decision": "APPROVED",
+                "authorization_ref": "owner-said-yes",
+                "package_sha256": request["package"]["sha256"],
+                "calculation_operation": request["calculation"]["operation"],
+            }
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh") as ssh:
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["state"], "BLOCKED")
+            self.assertEqual(response["diagnostics"][0]["code"], "SUBMIT_BLOCKED")
+            ssh.assert_not_called()
+
+    def test_submit_requires_exact_package_and_calculation_authorization_binding(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "submit")
+            record = self.create_prepared_record(root, request)
+            token = "synthetic-one-time-token"
+            auth = {
+                "authorization_ref": "ucas-owner-approval:test",
+                "credential_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                "package_sha256": request["package"]["sha256"],
+                "calculation_operation": "cp2k.geometry_optimization",
+                "expires_at_utc": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                "consumed_at_utc": None,
+            }
+            cli.ledger_api().update_invocation(root, request["invocation_ref"], {"authorization": auth})
+            request["authorization"] = {
+                "authorization_ref": auth["authorization_ref"], "credential": token,
+                "package_sha256": auth["package_sha256"],
+                "calculation_operation": request["calculation"]["operation"],
+            }
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh") as ssh:
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "SUBMIT_BLOCKED")
+            ssh.assert_not_called()
+
+    def test_submit_persists_before_sbatch_consumes_credential_and_reuses_job(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "submit")
+            self.create_prepared_record(root, request)
+            token = "one-time-owner-token"
+            auth = {
+                "authorization_ref": "ucas-owner-approval:good",
+                "credential_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                "package_sha256": request["package"]["sha256"],
+                "calculation_operation": request["calculation"]["operation"],
+                "expires_at_utc": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                "consumed_at_utc": None,
+            }
+            cli.ledger_api().update_invocation(root, request["invocation_ref"], {"authorization": auth})
+            request["authorization"] = {
+                "authorization_ref": auth["authorization_ref"], "credential": token,
+                "package_sha256": auth["package_sha256"],
+                "calculation_operation": auth["calculation_operation"],
+            }
+            calls = []
+            def fake_remote(alias, script, timeout=60):
+                calls.append(script)
+                self.assertIn("sbatch --parsable", script)
+                return CompletedProcess(["ssh"], 0, "98127\n__UCAS_SBATCH_RC__0\n", "")
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh", side_effect=fake_remote):
+                    response, code = cli.execute(request)
+                    second, second_code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "SUBMITTED")
+            self.assertEqual(response["backend_job_ref"]["value"], "98127")
+            self.assertEqual(second_code, cli.EXIT_OK)
+            self.assertEqual(second["state"], "SUBMITTED")
+            self.assertEqual(len(calls), 1)
+            job_record = cli.ledger_api().load(cli.ledger_api().target_path(root, "98127"))
+            self.assertEqual(job_record["invocation_ref"], request["invocation_ref"])
+            self.assertIsNotNone(job_record["authorization"]["consumed_at_utc"])
+
+    def test_submit_lost_response_enters_unknown_and_never_calls_sbatch_twice(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "submit")
+            self.create_prepared_record(root, request)
+            token = "lost-response-token"
+            auth = {
+                "authorization_ref": "ucas-owner-approval:lost",
+                "credential_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                "package_sha256": request["package"]["sha256"],
+                "calculation_operation": request["calculation"]["operation"],
+                "expires_at_utc": (datetime.now(timezone.utc) + timedelta(minutes=5)).isoformat(),
+                "consumed_at_utc": None,
+            }
+            cli.ledger_api().update_invocation(root, request["invocation_ref"], {"authorization": auth})
+            request["authorization"] = {
+                "authorization_ref": auth["authorization_ref"], "credential": token,
+                "package_sha256": auth["package_sha256"],
+                "calculation_operation": auth["calculation_operation"],
+            }
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh", side_effect=TimeoutError("transport lost")) as ssh:
+                    first, code = cli.execute(request)
+                    second, second_code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_UNKNOWN)
+            self.assertEqual(first["state"], "SUBMISSION_UNKNOWN")
+            self.assertEqual(second_code, cli.EXIT_UNKNOWN)
+            self.assertEqual(second["state"], "SUBMISSION_UNKNOWN")
+            self.assertEqual(ssh.call_count, 1)
+
+    def test_reconcile_finds_lost_submit_by_exact_invocation_marker(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "reconcile")
+            record = self.create_prepared_record(root, request, state="SUBMISSION_UNKNOWN")
+            job_name = record["remote"]["job_name"]
+            def fake_remote(alias, script, timeout=60):
+                self.assertIn("squeue", script)
+                self.assertIn("sacct", script)
+                self.assertNotIn("sbatch", script)
+                return CompletedProcess(["ssh"], 0,
+                    "__UCAS_SQUEUE_BEGIN__\n98128|" + job_name + "\n__UCAS_SACCT_BEGIN__\n", "")
+            def fake_run(command, **kwargs):
+                if "sync" in command:
+                    return CompletedProcess(command, 0, "status=SUBMITTED\n", "")
+                if "show" in command:
+                    path = cli.ledger_api().target_path(root, "98128")
+                    return CompletedProcess(command, 0, path.read_text(encoding="utf-8"), "")
+                self.fail(f"Unexpected helper call {command}")
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh", side_effect=fake_remote):
+                    with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                        response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["backend_job_ref"]["value"], "98128")
+            self.assertEqual(response["state"], "SUBMITTED")
+
+    def test_reconcile_zero_match_stays_unknown_without_resubmit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "reconcile")
+            self.create_prepared_record(root, request, state="SUBMISSION_UNKNOWN")
+            def fake_remote(alias, script, timeout=60):
+                self.assertNotIn("sbatch", script)
+                return CompletedProcess(["ssh"], 0, "__UCAS_SQUEUE_BEGIN__\n__UCAS_SACCT_BEGIN__\n", "")
+            with self.local_settings(root):
+                with patch.object(cli, "run_ssh", side_effect=fake_remote):
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_UNKNOWN)
+            self.assertEqual(response["state"], "SUBMISSION_UNKNOWN")
+            self.assertEqual(response["diagnostics"][0]["code"], "SUBMISSION_STILL_UNKNOWN")
+
+    def test_collect_only_retrieves_declared_files_and_returns_hash_and_file_uri(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "collect")
+            self.create_prepared_record(root, request, state="SUBMITTED", job_id="98129")
+            output_bytes = {
+                "cp2k.out": b"CP2K output fixture\n",
+                "slurm-98129.out": b"Slurm stdout fixture\n",
+            }
+            hashes = {name: hashlib.sha256(data).hexdigest() for name, data in output_bytes.items()}
+            def fake_remote_digest(alias, remote_path):
+                return hashes[Path(remote_path).name], None
+            def fake_status(req, *, reconciliation):
+                return ({"state": "COMPLETED"}, cli.EXIT_OK)
+            downloads = []
+            def fake_run(command, **kwargs):
+                self.assertEqual(command[0], "scp")
+                target = Path(command[-1])
+                downloads.append(target)
+                target.write_bytes(output_bytes[target.name])
+                return CompletedProcess(command, 0, "", "")
+            with self.local_settings(root):
+                with patch.object(cli, "query_existing_job", side_effect=fake_status):
+                    with patch.object(cli, "remote_file_digest", side_effect=fake_remote_digest):
+                        with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                            response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "COMPLETED")
+            self.assertEqual(len(response["outputs"]), 2)
+            for output in response["outputs"]:
+                path = Path(output["local_path"])
+                self.assertTrue(path.is_file())
+                self.assertTrue(output["uri"].startswith("file://"))
+                self.assertEqual(hashlib.sha256(path.read_bytes()).hexdigest(), output["sha256"])
+            self.assertEqual(len(downloads), 2)
+            record = cli.ledger_api().load(cli.ledger_api().target_path(root, "98129"))
+            self.assertEqual(len(record["results"]), 2)
+
+    def test_collect_does_not_retrieve_when_job_not_completed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_request(root, "collect")
+            self.create_prepared_record(root, request, state="SUBMITTED", job_id="98130")
+            with self.local_settings(root):
+                with patch.object(cli, "query_existing_job", return_value=({"state": "RUNNING"}, cli.EXIT_OK)):
+                    with patch.object(cli, "remote_file_digest") as digest:
+                        with patch.object(cli.subprocess, "run") as run:
+                            response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "COLLECTION_REQUIRES_COMPLETED_JOB")
+            digest.assert_not_called()
+            run.assert_not_called()
+
+    def test_status_delegates_to_existing_job_record_helper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ledger_dir = root / ".agents/skills/hpc-remote-workflow/.hpc/job-records"
+            ledger_dir.mkdir(parents=True)
+            record_path = ledger_dir / "778.json"
+            record_path.write_text(json.dumps({
                 "schema_version": 1, "job_id": "778", "status": "AWAITING_APPLICATION_CHECK",
                 "slurm": {"state": "COMPLETED", "elapsed": "00:01:12", "exit_code": "0:0"},
                 "application": {"normal_termination": None},
@@ -187,30 +444,19 @@ class UcasCallableContractTests(unittest.TestCase):
             request = {
                 "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "status",
                 "job": {"job_id": "778"},
-                "runtime": {"project_root": str(root), "connection_alias": "hpc"},
             }
-            commands = []
-
             def fake_run(command, **kwargs):
-                commands.append(command)
                 if "sync" in command:
                     return CompletedProcess(command, 0, "status=AWAITING_APPLICATION_CHECK\n", "")
                 if "show" in command:
-                    return CompletedProcess(command, 0, (ledger / "778.json").read_text(encoding="utf-8"), "")
-                self.fail(f"Unexpected helper invocation: {command}")
-
-            with patch.object(cli.subprocess, "run", side_effect=fake_run):
-                response, code = cli.execute(request)
+                    return CompletedProcess(command, 0, record_path.read_text(encoding="utf-8"), "")
+                self.fail(f"Unexpected helper call {command}")
+            with self.local_settings(root):
+                with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                    response, code = cli.execute(request)
             self.assertEqual(code, cli.EXIT_OK)
             self.assertEqual(response["state"], "AWAITING_VALIDATION")
             self.assertEqual(response["backend_job_ref"]["value"], "778")
-            self.assertEqual(response["job_record_ref"], "ucas-hpc-job-record:778")
-            self.assertEqual(response["input_digests"], [])
-            self.assertEqual(response["diagnostics"][0]["code"], "LEGACY_RECORD_HAS_NO_PACKAGE_DIGEST")
-            self.assertEqual(len(commands), 2)
-            self.assertTrue(all(str(cli.record_helper()) in command for command in commands))
-            self.assertFalse((ledger / "invocations").exists())
-            self.assertEqual(sorted(p.name for p in ledger.iterdir()), ["778.json"])
 
     def test_confirmed_application_failure_maps_to_failed(self):
         record = {
@@ -220,29 +466,143 @@ class UcasCallableContractTests(unittest.TestCase):
         }
         self.assertEqual(cli.map_record_state(record), "FAILED")
 
-    def test_status_rejects_unsafe_connection_alias(self):
-        with tempfile.TemporaryDirectory() as temp:
-            request = {
-                "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "status",
-                "job": {"job_id": "778"},
-                "runtime": {"project_root": temp, "connection_alias": "hpc;rm -rf /"},
-            }
-            with patch.object(cli.subprocess, "run") as run:
-                response, code = cli.execute(request)
-            self.assertEqual(code, cli.EXIT_BLOCKED)
-            self.assertEqual(response["diagnostics"][0]["code"], "JOB_REFERENCE_INVALID")
-            run.assert_not_called()
-
     def test_response_does_not_echo_machine_local_paths(self):
         with tempfile.TemporaryDirectory() as temp:
-            request = self.make_request(Path(temp))
-            request["pipeline"]["local_secret_path"] = "C:\\private\\do-not-return"
-            response, _ = cli.execute(request)
+            root = Path(temp)
+            request = self.make_request(root)
+            with self.local_settings(root):
+                response, _ = cli.execute(request)
             serialized = json.dumps(response)
-            self.assertNotIn(str(temp), serialized)
-            self.assertNotIn("local_secret_path", serialized)
+            self.assertNotIn(str(root), serialized)
+            self.assertNotIn("local_path", serialized)
 
-    def test_main_emits_one_json_object_on_stdout(self):
+    def make_validation_request(self, root: Path) -> dict:
+        primary = root / "inputs" / "水相 cp2k.inp"
+        dependency = root / "basis data" / "BASIS_MOLOPT"
+        primary.parent.mkdir(parents=True, exist_ok=True)
+        dependency.parent.mkdir(parents=True, exist_ok=True)
+        primary.write_text("&GLOBAL\n  PROJECT demo\n&END GLOBAL\n", encoding="utf-8")
+        dependency.write_text("BASIS fixture\n", encoding="utf-8")
+        package = {
+            "inputs": [{
+                "artifact_ref": "artifact:primary", "local_path": str(primary),
+                "sha256": hashlib.sha256(primary.read_bytes()).hexdigest(),
+                "relative_path": "inputs/水相 cp2k.inp", "role": "primary_input",
+                "format_id": "cp2k-input",
+            }],
+            "dependencies": [{
+                "artifact_ref": "artifact:basis", "local_path": str(dependency),
+                "sha256": hashlib.sha256(dependency.read_bytes()).hexdigest(),
+                "relative_path": "basis data/BASIS_MOLOPT", "role": "dependency",
+                "format_id": "cp2k-basis",
+            }],
+            "selected_outputs": ["energy", "cp2k-log"],
+        }
+        calculation = {"operation": "cp2k.energy", "method": "PBE"}
+        package["sha256"] = cli.input_package_digest(package, calculation)
+        return {
+            "contract_version": "1.0", "backend_id": "ucas_hpc",
+            "operation": "validate_input", "invocation_ref": "task-17-run-3-attempt-1",
+            "pipeline": {"task_ref": "task-17", "run_ref": "run-3"},
+            "calculation": calculation, "package": package,
+        }
+
+    def test_validate_input_calls_native_cp2k_check_with_verified_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_validation_request(Path(temp))
+            exe_sha = "a" * 64
+            expected_hashes = [row["sha256"] for row in request["package"]["inputs"] + request["package"]["dependencies"]]
+            checked_output = "".join(
+                f"__UCAS_INPUT_HASH_{index}__{digest}\n"
+                for index, digest in enumerate(expected_hashes)
+            ) + "CP2K input check successful\n"
+            def fake_ssh(alias, script, timeout=60):
+                if "__UCAS_CP2K_VERSION_BEGIN__" in script:
+                    match = re.search(r'work_dir="\$HOME/([^"]+)"', script)
+                    self.assertIsNotNone(match)
+                    workdir = "/home/ucas/" + match.group(1)
+                    return CompletedProcess(["ssh"], 0,
+                        "__UCAS_WORKDIR__" + workdir + "\n"
+                        "__UCAS_CP2K_VERSION_BEGIN__\nCP2K version 2025.2\n"
+                        "__UCAS_CP2K_VERSION_END__\n"
+                        f"__UCAS_CP2K_META__/public/software/cp2k-2025.2/exe/local/cp2k.psmp|{exe_sha}\n", "")
+                if "mkdir -p" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                if "__UCAS_INPUT_HASH_" in script and "--check" in script:
+                    return CompletedProcess(["ssh"], 0, checked_output, "")
+                if "rm -rf --" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                self.fail(f"Unexpected remote script: {script}")
+            scp_calls = []
+            def fake_run(command, **kwargs):
+                scp_calls.append(command)
+                return CompletedProcess(command, 0, "", "")
+            with self.local_settings(Path(temp)):
+                with patch.object(cli, "run_ssh", side_effect=fake_ssh) as ssh:
+                    with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                        response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "VALIDATED")
+            self.assertEqual(response["validation"]["cp2k_version"], "2025.2")
+            self.assertEqual(response["validation"]["cp2k_executable_sha256"], exe_sha)
+            self.assertEqual(response["validation"]["cp2k_check_status"], "passed")
+            self.assertTrue(response["validation"]["temporary_workspace_cleaned"])
+            self.assertEqual(len(scp_calls), 2)
+            scripts = [call.args[1] for call in ssh.call_args_list]
+            self.assertTrue(any("cp2k.psmp --check" in script for script in scripts))
+            self.assertFalse(any("sbatch" in script.lower() for script in scripts))
+
+    def test_validate_input_rejects_digest_mismatch_before_transport(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_validation_request(Path(temp))
+            request["package"]["inputs"][0]["sha256"] = "0" * 64
+            with self.local_settings(Path(temp)):
+                with patch.object(cli, "run_ssh") as ssh, patch.object(cli.subprocess, "run") as run:
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "INPUT_MANIFEST_INVALID")
+            ssh.assert_not_called()
+            run.assert_not_called()
+
+    def test_validate_input_rejects_path_traversal_before_transport(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_validation_request(Path(temp))
+            request["package"]["inputs"][0]["relative_path"] = "../outside.inp"
+            request["package"]["sha256"] = cli.input_package_digest(request["package"], request["calculation"])
+            with self.local_settings(Path(temp)):
+                with patch.object(cli, "run_ssh") as ssh, patch.object(cli.subprocess, "run") as run:
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "INPUT_MANIFEST_INVALID")
+            ssh.assert_not_called()
+            run.assert_not_called()
+
+    def test_validate_input_cleans_temporary_workspace_after_scp_failure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_validation_request(Path(temp))
+            scripts = []
+            def fake_ssh(alias, script, timeout=60):
+                scripts.append(script)
+                if "__UCAS_CP2K_VERSION_BEGIN__" in script:
+                    match = re.search(r'work_dir="\$HOME/([^"]+)"', script)
+                    workdir = "/home/ucas/" + match.group(1)
+                    return CompletedProcess(["ssh"], 0,
+                        "__UCAS_WORKDIR__" + workdir + "\n"
+                        "__UCAS_CP2K_VERSION_BEGIN__\nCP2K version 2025.2\n"
+                        "__UCAS_CP2K_VERSION_END__\n"
+                        f"__UCAS_CP2K_META__/public/cp2k.psmp|{'b' * 64}\n", "")
+                return CompletedProcess(["ssh"], 0, "", "")
+            def fail_scp(command, **kwargs):
+                return CompletedProcess(command, 1, "", "transfer failed")
+            with self.local_settings(Path(temp)):
+                with patch.object(cli, "run_ssh", side_effect=fake_ssh):
+                    with patch.object(cli.subprocess, "run", side_effect=fail_scp):
+                        response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["diagnostics"][0]["code"], "INPUT_STAGING_FAILED")
+            self.assertTrue(any("rm -rf --" in script for script in scripts))
+
+    def test_main_emits_exactly_one_json_response(self):
         with tempfile.TemporaryDirectory() as temp:
             request_path = Path(temp) / "request.json"
             request_path.write_text(json.dumps({
@@ -251,9 +611,9 @@ class UcasCallableContractTests(unittest.TestCase):
             stdout, stderr = io.StringIO(), io.StringIO()
             with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 code = cli.main(["--request", str(request_path)])
-            self.assertEqual(code, 0)
-            parsed = json.loads(stdout.getvalue())
-            self.assertEqual(parsed["operation"], "capabilities")
+            self.assertEqual(code, cli.EXIT_OK)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["operation"], "capabilities")
             self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
 
 
