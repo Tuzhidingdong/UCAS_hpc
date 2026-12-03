@@ -247,7 +247,7 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
         for line in directives:
             match = re.search(r"(?:^|\s)--" + re.escape(option) + r"(?:=|\s+)([^\s]+)", line)
             if match:
-                matches.append(match.group(1).strip('\"\\''))
+                matches.append(match.group(1).strip(chr(34) + chr(39)))
         if len(matches) != 1:
             raise RequestError(f"The complete Slurm script must declare exactly one #SBATCH --{option} directive.")
         if matches[0] != expected:
@@ -257,7 +257,7 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
         for line in directives:
             match = re.search(r"(?:^|\s)--gres(?:=|\s+)([^\s]+)", line)
             if match:
-                matches.append(match.group(1).strip('\"\\''))
+                matches.append(match.group(1).strip(chr(34) + chr(39)))
         if len(matches) != 1 or matches[0] != str(profile["gres"]):
             raise RequestError("The script #SBATCH --gres value does not match calculation.resource_profile.gres.")
     if re.search(r"@@[A-Z0-9_]+@@", script_text):
