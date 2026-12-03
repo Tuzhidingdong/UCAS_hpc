@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""Versioned, fail-closed machine interface for the UCAS HPC workflow.
+"""Versioned direct callable interface for the native UCAS HPC workflow.
 
-The interface intentionally delegates status synchronization to the existing
-hpc_job_record.py helper. It does not yet stage files or submit jobs: the
-current Skill has no machine-enforceable authorization receipt, durable
-pre-submit idempotency reservation, or safe uncertain-submit reconciliation.
+UCAS owns its resource profiles, Slurm rendering, staging, submission,
+job-record lifecycle, reconciliation and selective result retrieval.
 """
 from __future__ import annotations
 
 import argparse
 import hashlib
+import hmac
+import importlib.util
 import json
 import os
 import re
+import secrets
+import shlex
 import shutil
 import subprocess
 import sys
-from datetime import datetime, timezone
-from pathlib import Path
+import tempfile
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 CONTRACT_VERSION = "1.0"
 BACKEND_ID = "ucas_hpc"
-CLI_VERSION = "1.0.0"
+CLI_VERSION = "1.1.0"
 JOB_ID_RE = re.compile(r"^[0-9]+(?:_[0-9]+)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ALIAS_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
@@ -96,7 +100,8 @@ def diagnostic(code: str, message: str, severity: str = "error") -> dict[str, st
 
 def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
     package = request.get("package") if isinstance(request.get("package"), dict) else {}
-    inputs = package.get("inputs", []) if isinstance(package.get("inputs", []), list) else []
+    input_rows = package.get("inputs", []) if isinstance(package.get("inputs", []), list) else []
+    dependency_rows = package.get("dependencies", []) if isinstance(package.get("dependencies", []), list) else []
     return {
         "contract_version": CONTRACT_VERSION,
         "backend_id": BACKEND_ID,
@@ -104,6 +109,7 @@ def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
         "workflow_revision": workflow_revision(),
         "operation": request.get("operation", "unknown"),
         "invocation_ref": request.get("invocation_ref"),
+        "idempotency_key": request.get("idempotency_key"),
         "pipeline": ({
             "task_ref": request.get("pipeline", {}).get("task_ref"),
             "run_ref": request.get("pipeline", {}).get("run_ref"),
@@ -114,7 +120,7 @@ def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
         "package_sha256": package.get("sha256"),
         "input_digests": [
             {"artifact_ref": row.get("artifact_ref"), "sha256": row.get("sha256")}
-            for row in inputs if isinstance(row, dict)
+            for row in input_rows + dependency_rows if isinstance(row, dict)
         ],
         "outputs": [],
         "diagnostics": [],
@@ -130,7 +136,7 @@ def validate_request_envelope(request: dict[str, Any]) -> None:
     if request.get("backend_id") != BACKEND_ID:
         raise RequestError(f"backend_id must be {BACKEND_ID!r}.")
     operation = request.get("operation")
-    if operation not in {"capabilities", "preflight", "prepare", "submit", "status", "reconcile", "collect"}:
+    if operation not in {"capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"}:
         raise RequestError("operation is missing or unsupported by contract version 1.0.")
 
 
@@ -146,8 +152,11 @@ def validate_file_entry(row: Any, label: str) -> tuple[dict[str, str], Path]:
         raise RequestError(f"{label}.local_path must be a non-empty local path.")
     if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest.lower()):
         raise RequestError(f"{label}.sha256 must be a 64-character SHA-256 hex digest.")
+    supplied = Path(local_path).expanduser()
+    if supplied.is_symlink():
+        raise RequestError(f"{label}.local_path must not be a symbolic link.")
     try:
-        path = Path(local_path).expanduser().resolve(strict=True)
+        path = supplied.resolve(strict=True)
     except OSError as exc:
         raise RequestError(f"{label}.local_path does not exist or is inaccessible.") from exc
     if not path.is_file():
@@ -156,154 +165,927 @@ def validate_file_entry(row: Any, label: str) -> tuple[dict[str, str], Path]:
 
 
 def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
+    root, _, _ = local_connection_settings()
+    audit = validate_callable_package(request, root)
+    invocation_marker = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()[:24]
+    job_name = "ucas-" + invocation_marker
+    script_bytes = render_slurm_script(root, audit["profile"], job_name, invocation_marker)
+    with tempfile.NamedTemporaryFile(prefix="ucas-preflight-", suffix=".slurm", delete=True) as stream:
+        stream.write(script_bytes)
+        stream.flush()
+        shell = shutil.which("bash")
+        if shell:
+            check = subprocess.run([shell, "-n", stream.name], capture_output=True, text=True, timeout=15, check=False)
+            if check.returncode != 0:
+                raise RequestError("The backend-rendered UCAS Slurm template failed its local Bash syntax check.")
+    return {
+        **audit, "rendered_script": script_bytes,
+        "script_sha256": hashlib.sha256(script_bytes).hexdigest(),
+        "files_verified": len(audit["files"]),
+    }
+
+
+
+
+def load_local_project_config(root: Path) -> dict[str, Any]:
+    configured = os.environ.get("UCAS_HPC_CONFIG", "").strip()
+    path = Path(configured).expanduser() if configured else root / "hpc-project.json"
+    if not path.is_file():
+        raise RequestError("A local hpc-project.json with a backend-owned resource_profiles mapping is required.")
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RequestError("The local hpc-project.json configuration is unreadable.") from exc
+    if not isinstance(value, dict):
+        raise RequestError("The local hpc-project.json root must be an object.")
+    return value
+
+
+def safe_relative_path(value: Any, label: str, *, allow_job_placeholder: bool = False) -> str:
+    if not isinstance(value, str) or not value or len(value) > 512:
+        raise RequestError(f"{label} must be a non-empty relative POSIX path (max 512 characters).")
+    if "\\" in value or ":" in value or any(ord(ch) < 32 for ch in value):
+        raise RequestError(f"{label} must use safe relative POSIX path syntax.")
+    if not allow_job_placeholder and "%j" in value:
+        raise RequestError(f"{label} may not contain Slurm substitutions.")
+    parts = value.split("/")
+    pure = PurePosixPath(value)
+    if pure.is_absolute() or any(part in {"", ".", ".."} for part in parts) or any(part.startswith("-") for part in parts):
+        raise RequestError(f"{label} must not contain absolute paths, traversal, or option-like components.")
+    return pure.as_posix()
+
+
+def validate_identity(request: dict[str, Any]) -> tuple[str, str, dict[str, str]]:
     pipeline = request.get("pipeline")
     if not isinstance(pipeline, dict) or not all(
-        isinstance(pipeline.get(k), str) and pipeline[k].strip()
-        for k in ("task_ref", "run_ref")
+        isinstance(pipeline.get(key), str) and pipeline[key].strip()
+        for key in ("task_ref", "run_ref")
     ):
         raise RequestError("pipeline.task_ref and pipeline.run_ref are required.")
     invocation_ref = request.get("invocation_ref")
+    idempotency_key = request.get("idempotency_key")
     if not isinstance(invocation_ref, str) or not invocation_ref.strip() or len(invocation_ref) > 200:
-        raise RequestError("invocation_ref must be a stable non-empty string (max 200 chars).")
+        raise RequestError("invocation_ref must be a stable non-empty string (max 200 characters).")
+    if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
+        raise RequestError("idempotency_key must be a stable non-empty string (max 200 characters).")
+    return invocation_ref, idempotency_key, {
+        "task_ref": pipeline["task_ref"], "run_ref": pipeline["run_ref"]
+    }
 
-    package = request.get("package")
-    calculation = request.get("calculation")
-    if not isinstance(package, dict) or not isinstance(calculation, dict):
-        raise RequestError("package and calculation objects are required.")
-    if not isinstance(calculation.get("operation"), str) or not calculation["operation"].strip():
-        raise RequestError("calculation.operation is required.")
-    profile = calculation.get("resource_profile")
-    if not isinstance(profile, dict):
-        raise RequestError("calculation.resource_profile must be an object.")
+
+def resolve_resource_profile(root: Path, calculation: dict[str, Any]) -> tuple[str, dict[str, Any], dict[str, Any], str]:
+    profile_id = calculation.get("resource_profile")
+    if not isinstance(profile_id, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", profile_id):
+        raise RequestError("calculation.resource_profile must be a backend-owned profile identifier string.")
+    config = load_local_project_config(root)
+    profiles = config.get("resource_profiles")
+    if not isinstance(profiles, dict) or not isinstance(profiles.get(profile_id), dict):
+        raise RequestError(f"resource_profile {profile_id!r} is not defined in the local UCAS hpc-project.json.")
+    profile = dict(profiles[profile_id])
+    if profile.get("software", "cp2k").lower() != "cp2k":
+        raise RequestError("This callable Slurm renderer currently supports CP2K profiles only.")
     partition = profile.get("partition")
     if partition not in PARTITIONS:
-        raise RequestError("resource_profile.partition must be one of node, fat, or gpu.")
-    for field in ("nodes", "ntasks", "cpus_per_task"):
+        raise RequestError("The local resource profile has an unsupported Slurm partition.")
+    for field, maximum in (("nodes", 64), ("ntasks", 100000), ("cpus_per_task", 256)):
         value = profile.get(field)
-        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-            raise RequestError(f"resource_profile.{field} must be a positive integer.")
-    for field in ("memory", "walltime"):
-        value = profile.get(field)
-        if not isinstance(value, str) or not value.strip():
-            raise RequestError(f"resource_profile.{field} must be a non-empty string.")
-    selected = package.get("selected_outputs", [])
-    if not isinstance(selected, list) or any(not isinstance(x, str) or not x.strip() for x in selected):
-        raise RequestError("package.selected_outputs must be an array of non-empty strings.")
+        if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= maximum:
+            raise RequestError(f"The local resource profile field {field} must be an integer in 1..{maximum}.")
+    memory = profile.get("memory")
+    if not isinstance(memory, str) or not re.fullmatch(r"[1-9][0-9]*(?:K|M|G|T)?", memory, re.I):
+        raise RequestError("The local resource profile memory value is invalid.")
+    walltime = profile.get("walltime")
+    if not isinstance(walltime, str) or not re.fullmatch(r"(?:(?:[0-9]+)-)?(?:[0-9]|[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]", walltime):
+        raise RequestError("The local resource profile walltime must use Slurm D-HH:MM:SS or HH:MM:SS syntax.")
+    slurm = config.get("slurm", {})
+    account = profile.get("account", slurm.get("account") if isinstance(slurm, dict) else None)
+    if not isinstance(account, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", account):
+        raise RequestError("The local UCAS Slurm account is missing or invalid.")
+    qos = profile.get("qos", "")
+    if qos and (not isinstance(qos, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", qos)):
+        raise RequestError("The local resource profile QoS value is invalid.")
+    gres = profile.get("gres", "")
+    if gres and (not isinstance(gres, str) or not re.fullmatch(r"[A-Za-z0-9_:.,=-]{1,128}", gres)):
+        raise RequestError("The local resource profile GRES value is invalid.")
+    template_name = profile.get("template", "cp2k-2025.2-openmpi.slurm")
+    if template_name != "cp2k-2025.2-openmpi.slurm":
+        raise RequestError("Only the repository-owned cp2k-2025.2-openmpi.slurm template is currently supported.")
+    profile.update({"account": account, "qos": qos, "gres": gres, "template": template_name})
+    module_name = profile.get("module")
+    if not module_name:
+        software = config.get("software", {})
+        preferred = software.get("preferred_modules", {}) if isinstance(software, dict) else {}
+        module_name = preferred.get("cp2k", "cp2k/2025.2-openmpi") if isinstance(preferred, dict) else "cp2k/2025.2-openmpi"
+    if not isinstance(module_name, str) or not re.fullmatch(r"[A-Za-z0-9_./:+-]{1,128}", module_name):
+        raise RequestError("The local CP2K module identifier is invalid.")
+    return profile_id, profile, config, module_name
 
-    input_entries = package.get("inputs")
-    if not isinstance(input_entries, list) or not input_entries:
-        raise RequestError("package.inputs must contain at least one immutable input reference.")
-    seen_refs: set[str] = set()
-    portable_inputs: list[dict[str, str]] = []
-    for index, entry in enumerate(input_entries):
-        portable, path = validate_file_entry(entry, f"package.inputs[{index}]")
-        if portable["artifact_ref"] in seen_refs:
-            raise RequestError(f"Duplicate artifact_ref: {portable['artifact_ref']}")
-        seen_refs.add(portable["artifact_ref"])
-        actual = sha256_file(path)
-        if actual != portable["sha256"]:
+
+def validate_callable_package(request: dict[str, Any], root: Path) -> dict[str, Any]:
+    invocation_ref, idempotency_key, pipeline = validate_identity(request)
+    calculation = request.get("calculation")
+    package = request.get("package")
+    if not isinstance(calculation, dict) or not isinstance(package, dict):
+        raise RequestError("calculation and package objects are required.")
+    operation = calculation.get("operation")
+    if not isinstance(operation, str) or not re.fullmatch(r"cp2k\.[a-z][a-z0-9_.-]{0,63}", operation, re.I):
+        raise RequestError("The callable CP2K calculation operation must use the cp2k.<operation> form.")
+    profile_id, profile, config, module_name = resolve_resource_profile(root, calculation)
+    entries = package.get("inputs")
+    dependencies = package.get("dependencies", [])
+    if not isinstance(entries, list) or not entries:
+        raise RequestError("package.inputs must contain at least one immutable input file.")
+    if not isinstance(dependencies, list):
+        raise RequestError("package.dependencies must be an array.")
+    rows = entries + dependencies
+    files = []
+    refs: set[str] = set()
+    relative_paths: set[str] = set()
+    primary_count = 0
+    for index, row in enumerate(rows):
+        portable, local_path = validate_file_entry(row, f"package file[{index}]")
+        if portable["artifact_ref"] in refs:
+            raise RequestError("Duplicate package artifact_ref values are not allowed.")
+        refs.add(portable["artifact_ref"])
+        if sha256_file(local_path) != portable["sha256"]:
             raise RequestError(f"SHA-256 mismatch for artifact {portable['artifact_ref']}.")
-        portable_inputs.append(portable)
-
-    portable_script, script_path = validate_file_entry(package.get("script"), "package.script")
-    script_bytes = script_path.read_bytes()
-    if script_bytes.startswith(b"\xef\xbb\xbf"):
-        raise RequestError("The Slurm script must be UTF-8 without a BOM.")
-    try:
-        script_text = script_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise RequestError("The Slurm script must be valid UTF-8.") from exc
-    if "\r" in script_text:
-        raise RequestError("The Slurm script must use LF-only line endings.")
-    lines = script_text.splitlines()
-    if not lines or not lines[0].startswith("#!"):
-        raise RequestError("The complete Slurm script must declare its interpreter on line 1.")
-    directives = [line for line in lines if line.startswith("#SBATCH")]
-    if not directives:
-        raise RequestError("The script is not a complete Slurm script: no #SBATCH directive found.")
-    directive_map = {
-        "partition": str(profile["partition"]),
-        "nodes": str(profile["nodes"]),
-        "ntasks": str(profile["ntasks"]),
-        "cpus-per-task": str(profile["cpus_per_task"]),
-        "mem": str(profile["memory"]),
-        "time": str(profile["walltime"]),
+        role = row.get("role", "primary_input" if index == 0 else "dependency")
+        if not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", role):
+            raise RequestError(f"package file[{index}].role is invalid.")
+        relative = safe_relative_path(row.get("relative_path", local_path.name), f"package file[{index}].relative_path")
+        if relative in relative_paths:
+            raise RequestError("Two package files resolve to the same remote relative_path.")
+        relative_paths.add(relative)
+        if role == "primary_input":
+            primary_count += 1
+        files.append({
+            **portable, "local_path": local_path, "relative_path": relative,
+            "role": role, "format_id": row.get("format_id"),
+            "size_bytes": local_path.stat().st_size,
+        })
+    if primary_count != 1:
+        raise RequestError("Exactly one package file must have role=primary_input.")
+    selected = package.get("selected_outputs")
+    if not isinstance(selected, list) or not selected:
+        raise RequestError("package.selected_outputs must declare at least one output file.")
+    outputs = []
+    output_refs: set[str] = set()
+    output_paths: set[str] = set()
+    for index, row in enumerate(selected):
+        if not isinstance(row, dict):
+            raise RequestError(f"package.selected_outputs[{index}] must be an output descriptor object.")
+        artifact_ref = row.get("artifact_ref")
+        role = row.get("role")
+        format_id = row.get("format_id", "")
+        if not isinstance(artifact_ref, str) or not artifact_ref.strip() or artifact_ref in output_refs:
+            raise RequestError("Every selected output requires a unique non-empty artifact_ref.")
+        if not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", role):
+            raise RequestError("Every selected output requires a valid role.")
+        if not isinstance(format_id, str) or len(format_id) > 128:
+            raise RequestError("Selected output format_id must be a string of at most 128 characters.")
+        relative = safe_relative_path(row.get("relative_path"), f"package.selected_outputs[{index}].relative_path", allow_job_placeholder=True)
+        if relative in output_paths or relative in relative_paths:
+            raise RequestError("Selected output paths must be unique and must not collide with input paths.")
+        output_refs.add(artifact_ref)
+        output_paths.add(relative)
+        digest = row.get("sha256")
+        if digest is not None and (not isinstance(digest, str) or not SHA256_RE.fullmatch(digest)):
+            raise RequestError("An optional selected-output sha256 must be 64 lowercase hexadecimal characters.")
+        outputs.append({
+            "artifact_ref": artifact_ref, "relative_path": relative,
+            "role": role, "format_id": format_id,
+            **({"sha256": digest} if digest else {}),
+        })
+    if sum(1 for row in outputs if row["role"] == "cp2k_output") != 1:
+        raise RequestError("Exactly one selected output must have role=cp2k_output for the CP2K template.")
+    expected = package.get("sha256")
+    if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected):
+        raise RequestError("package.sha256 must be a 64-character lowercase SHA-256 digest.")
+    portable_rows = [{
+        "artifact_ref": row["artifact_ref"], "sha256": row["sha256"],
+        "relative_path": row["relative_path"], "role": row["role"],
+        "format_id": row.get("format_id", ""),
+    } for row in files]
+    portable_rows.sort(key=lambda row: (row["artifact_ref"], row["relative_path"]))
+    portable_outputs = sorted(outputs, key=lambda row: (row["artifact_ref"], row["relative_path"]))
+    manifest = {
+        "calculation_operation": operation,
+        "resource_profile": profile_id,
+        "inputs": portable_rows,
+        "selected_outputs": portable_outputs,
     }
-    for option, expected in directive_map.items():
-        matches = []
-        for line in directives:
-            match = re.search(r"(?:^|\s)--" + re.escape(option) + r"(?:=|\s+)([^\s]+)", line)
-            if match:
-                matches.append(match.group(1).strip(chr(34) + chr(39)))
-        if len(matches) != 1:
-            raise RequestError(f"The complete Slurm script must declare exactly one #SBATCH --{option} directive.")
-        if matches[0] != expected:
-            raise RequestError(f"The script #SBATCH --{option} value does not match calculation.resource_profile.")
-    if "gres" in profile:
-        matches = []
-        for line in directives:
-            match = re.search(r"(?:^|\s)--gres(?:=|\s+)([^\s]+)", line)
-            if match:
-                matches.append(match.group(1).strip(chr(34) + chr(39)))
-        if len(matches) != 1 or matches[0] != str(profile["gres"]):
-            raise RequestError("The script #SBATCH --gres value does not match calculation.resource_profile.gres.")
-    if re.search(r"@@[A-Z0-9_]+@@", script_text):
-        raise RequestError("The script contains unresolved @@PLACEHOLDER@@ tokens.")
-    interpreter = lines[0].lower()
-    if "bash" in interpreter:
-        shell_name = "bash"
-    elif interpreter.startswith("#!/bin/sh") or interpreter.startswith("#!/usr/bin/env sh"):
-        shell_name = "sh"
-    else:
-        raise RequestError("Only explicit bash or sh interpreter declarations are supported by this preflight.")
-    syntax_warning = None
-    shell_path = shutil.which(shell_name)
-    if shell_path:
-        syntax = subprocess.run([shell_path, "-n", str(script_path)], capture_output=True,
-                                 text=True, timeout=15, check=False)
-        if syntax.returncode != 0:
-            detail = (syntax.stderr or syntax.stdout or "shell syntax check failed").strip()
-            print(f"Slurm shell syntax check failed: {detail}", file=sys.stderr)
-            raise RequestError("The supplied Slurm script failed the local shell syntax check; inspect stderr for details.")
-    else:
-        syntax_warning = "LOCAL_SHELL_SYNTAX_CHECK_UNAVAILABLE"
-    if sha256_file(script_path) != portable_script["sha256"]:
-        raise RequestError("SHA-256 mismatch for the Slurm script.")
-    if portable_script["artifact_ref"] in seen_refs:
-        raise RequestError("The script artifact_ref must not duplicate an input artifact_ref.")
-
-    expected_package_digest = package.get("sha256")
-    if not isinstance(expected_package_digest, str) or not SHA256_RE.fullmatch(expected_package_digest.lower()):
-        raise RequestError("package.sha256 must be a 64-character SHA-256 hex digest.")
-    digest_package = dict(package)
-    digest_package["inputs"] = portable_inputs
-    digest_package["script"] = portable_script
-    calculated = package_digest(digest_package, calculation)
-    if calculated != expected_package_digest.lower():
-        raise RequestError("package.sha256 does not match the canonical immutable package manifest.")
-
+    calculated = hashlib.sha256(canonical_json(manifest)).hexdigest()
+    if calculated != expected:
+        raise RequestError("package.sha256 does not match the canonical immutable input/profile/output manifest.")
+    primary = next(row for row in files if row["role"] == "primary_input")
+    cp2k_output = next(row for row in outputs if row["role"] == "cp2k_output")
     return {
-        "package_sha256": calculated,
-        "input_digests": portable_inputs,
-        "script_sha256": portable_script["sha256"],
-        "files_verified": len(portable_inputs) + 1,
-        "syntax_warning": syntax_warning,
+        "invocation_ref": invocation_ref, "idempotency_key": idempotency_key,
+        "pipeline": pipeline, "calculation_operation": operation,
+        "package_sha256": calculated, "resource_profile_id": profile_id,
+        "profile": profile, "config": config, "module_name": module_name,
+        "files": files, "input_digests": [
+            {"artifact_ref": row["artifact_ref"], "sha256": row["sha256"]} for row in files
+        ],
+        "outputs": outputs, "primary_relative_path": primary["relative_path"],
+        "primary_input": primary, "cp2k_output_relative_path": cp2k_output["relative_path"],
     }
+
+
+def render_slurm_script(root: Path, profile: dict[str, Any], job_name: str, invocation_marker: str) -> bytes:
+    skill_root = Path(__file__).resolve().parent.parent
+    template = skill_root / "templates" / "slurm" / profile["template"]
+    try:
+        script = template.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise RequestError("The repository-owned UCAS Slurm template is unavailable.") from exc
+    if "\r" in script or script.startswith("\ufeff"):
+        raise RequestError("The repository-owned Slurm template must use UTF-8 without BOM and LF line endings.")
+    values = {
+        "partition": profile["partition"], "account": profile["account"],
+        "nodes": str(profile["nodes"]), "ntasks": str(profile["ntasks"]),
+        "cpus-per-task": str(profile["cpus_per_task"]),
+        "mem": profile["memory"], "time": profile["walltime"],
+        "job-name": job_name,
+    }
+    for option, value in values.items():
+        pattern = re.compile(r"(?m)^#SBATCH[ \t]+--" + re.escape(option) + r"(?:=|[ \t]+)[^\n]*$")
+        script, count = pattern.subn("#SBATCH --" + option + "=" + value, script)
+        if count != 1:
+            raise RequestError(f"The UCAS template must contain exactly one #SBATCH --{option} directive.")
+    comment_line = "#SBATCH --comment=" + invocation_marker
+    if re.search(r"(?m)^#SBATCH[ \t]+--comment(?:=|[ \t]+)", script):
+        script = re.sub(r"(?m)^#SBATCH[ \t]+--comment(?:=|[ \t]+)[^\n]*$", comment_line, script, count=1)
+    else:
+        script = re.sub(r"(?m)^#SBATCH --job-name=[^\n]*$", lambda match: match.group(0) + "\n" + comment_line, script, count=1)
+    for option, value in (("qos", profile.get("qos", "")), ("gres", profile.get("gres", ""))):
+        pattern = re.compile(r"(?m)^#SBATCH[ \t]+--" + option + r"(?:=|[ \t]+)[^\n]*$")
+        if value:
+            if pattern.search(script):
+                script, count = pattern.subn("#SBATCH --" + option + "=" + value, script, count=1)
+                if count != 1:
+                    raise RequestError(f"The UCAS template has an ambiguous --{option} directive.")
+            else:
+                script = re.sub(r"(?m)^#SBATCH --comment=[^\n]*$", lambda match: match.group(0) + "\n#SBATCH --" + option + "=" + value, script, count=1)
+        elif pattern.search(script):
+            script = pattern.sub("", script, count=1)
+    if not script.startswith("#!/usr/bin/env bash\n") and not script.startswith("#!/bin/bash\n"):
+        raise RequestError("The configured UCAS CP2K Slurm template must use Bash.")
+    return script.encode("utf-8")
+
+
+def remote_project_directory(config: dict[str, Any]) -> str:
+    project = config.get("project", {})
+    storage = config.get("storage", {})
+    base = project.get("remote_directory") if isinstance(project, dict) else None
+    allowed_root = storage.get("remote_project_root") if isinstance(storage, dict) else None
+    if not isinstance(base, str) or not isinstance(allowed_root, str):
+        raise RequestError("The local UCAS project config must define project.remote_directory and storage.remote_project_root.")
+    path = PurePosixPath(base)
+    root = PurePosixPath(allowed_root)
+    if not path.is_absolute() or not root.is_absolute() or ".." in path.parts or ".." in root.parts:
+        raise RequestError("The local UCAS remote project directory must be an absolute path under the configured storage root.")
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise RequestError("The local UCAS project.remote_directory must remain inside storage.remote_project_root.") from exc
+    if any(ord(ch) < 32 for ch in base):
+        raise RequestError("The local UCAS remote project directory contains control characters.")
+    return path.as_posix()
+
+
+def ledger_api():
+    helper = record_helper()
+    spec = importlib.util.spec_from_file_location("ucas_hpc_job_record_api", helper)
+    if spec is None or spec.loader is None:
+        raise RequestError("The existing UCAS hpc_job_record.py helper cannot be loaded.")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def prepared_reference(idempotency_key: str) -> str:
+    return "ucas-prepared:" + hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()[:24]
+
+
+def response_for_record(request: dict[str, Any], record: dict[str, Any], state: str | None = None) -> dict[str, Any]:
+    response = response_base(request, state or str(record.get("state", "UNKNOWN")))
+    response["package_sha256"] = record.get("package_sha256")
+    response["prepared_reference"] = prepared_reference(str(record.get("idempotency_key", "")))
+    if record.get("job_id"):
+        response["backend_job_ref"] = {"kind": "ucas_slurm_job", "value": str(record["job_id"])}
+        response["job_record_ref"] = "ucas-hpc-job-record:" + str(record["job_id"])
+    response["input_digests"] = [
+        {"artifact_ref": item.get("artifact_ref"), "sha256": item.get("sha256")}
+        for item in record.get("inputs", []) if isinstance(item, dict)
+    ]
+    return response
+
+
+def remote_file_digest(alias: str, remote_path: str) -> tuple[str | None, str | None]:
+    quoted = shlex.quote(remote_path)
+    script = "\n".join([
+        "set -euo pipefail",
+        "file=" + quoted,
+        'if [[ -L "$file" ]]; then echo SYMLINK; exit 73; fi',
+        'if [[ ! -f "$file" ]]; then echo MISSING; exit 0; fi',
+        'sha256sum -- "$file" | awk \'{print $1}\'',
+    ])
+    result = run_ssh(alias, script, timeout=45)
+    if result.returncode != 0:
+        return None, "REMOTE_FILE_CHECK_FAILED"
+    value = (result.stdout or "").strip().splitlines()
+    return (value[-1] if value else None), None
+
+
+def ensure_remote_workspace(alias: str, remote_dir: str, owner_token: str) -> bool:
+    marker = str(PurePosixPath(remote_dir) / ".ucas-owner")
+    script = "\n".join([
+        "set -euo pipefail",
+        "work=" + shlex.quote(remote_dir),
+        "marker=" + shlex.quote(marker),
+        'if [[ -e "$work" ]]; then',
+        '  [[ -d "$work" && ! -L "$work" && -f "$marker" && ! -L "$marker" ]] || exit 73',
+        '  [[ "$(cat -- "$marker")" == ' + shlex.quote(owner_token) + ' ]] || exit 73',
+        "else",
+        '  mkdir -m 700 -- "$work"',
+        '  printf "%s" ' + shlex.quote(owner_token) + ' > "$marker"',
+        '  chmod 600 -- "$marker"',
+        "fi",
+    ])
+    result = run_ssh(alias, script, timeout=45)
+    return result.returncode == 0
+
+
+def stage_one_file(alias: str, remote_dir: str, relative_path: str, local_path: Path, expected_sha: str) -> None:
+    remote_path = str(PurePosixPath(remote_dir) / relative_path)
+    parent = str(PurePosixPath(remote_path).parent)
+    made = run_ssh(alias, "set -euo pipefail\nmkdir -p -- " + shlex.quote(parent), timeout=30)
+    if made.returncode != 0:
+        raise RequestError("UCAS could not create a directory inside the reserved staging workspace.")
+    actual, error = remote_file_digest(alias, remote_path)
+    if error:
+        raise RequestError("UCAS could not safely inspect a staged file.")
+    if actual is not None:
+        if actual == expected_sha:
+            return
+        raise RequestError("An existing staged file has different bytes; refusing to overwrite it.")
+    target = alias + ":" + shlex.quote(remote_path)
+    copied = subprocess.run(
+        ["scp", "-q", "--", str(local_path), target],
+        capture_output=True, text=True, timeout=180, check=False,
+    )
+    if copied.returncode != 0:
+        raise RequestError("An explicitly listed input or generated Slurm script could not be staged.")
+    actual, error = remote_file_digest(alias, remote_path)
+    if error or actual != expected_sha:
+        raise RequestError("A staged file failed its remote SHA-256 verification.")
+
+
+def record_for_preparation(root: Path, audit: dict[str, Any], request: dict[str, Any], remote_dir: str,
+                           job_name: str, owner_token: str, script_sha: str, script_size: int) -> dict[str, Any]:
+    ledger = ledger_api()
+    profile = audit["profile"]
+    primary = dict(ledger.file_info(str(audit["primary_input"]["local_path"]), root))
+    primary.update({"artifact_ref": audit["primary_input"]["artifact_ref"], "role": "primary_input",
+                    "relative_path": audit["primary_input"]["relative_path"]})
+    input_rows = []
+    for item in audit["files"]:
+        row = dict(ledger.file_info(str(item["local_path"]), root))
+        row.update({"artifact_ref": item["artifact_ref"], "role": item["role"],
+                    "relative_path": item["relative_path"]})
+        input_rows.append(row)
+    script_row = {
+        "path": "generated://ucas_hpc/" + job_name + "/job.slurm",
+        "project_relative_path": None, "size_bytes": script_size, "sha256": script_sha,
+    }
+    return {
+        "schema_version": 1, "record_kind": "callable_invocation", "job_id": None,
+        "invocation_ref": audit["invocation_ref"], "idempotency_key": audit["idempotency_key"],
+        "package_sha256": audit["package_sha256"], "calculation_operation": audit["calculation_operation"],
+        "resource_profile_id": audit["resource_profile_id"], "state": "PREPARING",
+        "status": "PREPARING", "purpose": "production", "software": "CP2K",
+        "module": audit["module_name"], "workload_class": audit["calculation_operation"],
+        "project_root": str(root), "primary_input": primary, "inputs": input_rows,
+        "job_script": script_row, "selected_outputs": audit["outputs"],
+        "remote": {"connection_alias": audit["alias"], "directory": remote_dir,
+                   "workspace_token": owner_token, "job_name": job_name},
+        "slurm": {
+            "account": profile["account"], "partition": profile["partition"], "qos": profile.get("qos") or None,
+            "nodes": profile["nodes"], "ntasks": profile["ntasks"], "cpus_per_task": profile["cpus_per_task"],
+            "memory_requested": profile["memory"], "time_limit": profile["walltime"], "gres": profile.get("gres") or None,
+            "state": "UNKNOWN", "node_list": None, "elapsed": None, "max_rss": None, "max_rss_scope": None,
+            "memory_peak_job_gib": None, "memory_peak_source": None, "exit_code": None,
+        },
+        "application": {"normal_termination": None, "success_marker": "PROGRAM ENDED AT",
+                        "observed_marker": None, "stdout": None, "stderr": None, "diagnosis": None},
+        "results": [], "notes": [],
+    }
+
+
+def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
+    root, _, _ = local_connection_settings()
+    audit = validate_callable_package(request, root)
+    invocation_marker = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()[:24]
+    job_name = "ucas-" + invocation_marker
+    script_bytes = render_slurm_script(root, audit["profile"], job_name, invocation_marker)
+    with tempfile.NamedTemporaryFile(prefix="ucas-preflight-", suffix=".slurm", delete=True) as stream:
+        stream.write(script_bytes)
+        stream.flush()
+        shell = shutil.which("bash")
+        if shell:
+            check = subprocess.run([shell, "-n", stream.name], capture_output=True, text=True, timeout=15, check=False)
+            if check.returncode != 0:
+                raise RequestError("The backend-rendered UCAS Slurm template failed its local Bash syntax check.")
+    return {
+        **audit, "rendered_script": script_bytes,
+        "script_sha256": hashlib.sha256(script_bytes).hexdigest(),
+        "files_verified": len(audit["files"]),
+    }
+
+
+def preflight(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    try:
+        audit = validate_preflight(request)
+    except RequestError as exc:
+        response["diagnostics"].append(diagnostic("PREFLIGHT_VALIDATION_FAILED", str(exc)))
+        return response, EXIT_BLOCKED
+    except OSError:
+        response["diagnostics"].append(diagnostic("PREFLIGHT_FILE_UNAVAILABLE", "A declared immutable input file could not be read; local paths are not returned."))
+        return response, EXIT_BLOCKED
+    response["state"] = "VALIDATED"
+    response["package_sha256"] = audit["package_sha256"]
+    response["input_digests"] = audit["input_digests"]
+    response["script_sha256"] = audit["script_sha256"]
+    response["resource_profile_id"] = audit["resource_profile_id"]
+    response["files_verified"] = audit["files_verified"]
+    response["diagnostics"].append(diagnostic(
+        "UCAS_RESOURCE_PROFILE_AND_TEMPLATE_VALIDATED",
+        "The backend resolved the named local UCAS resource profile, rendered its repository-owned Slurm template, and verified all explicitly declared immutable inputs. No SSH, SCP, or Slurm command was run.",
+        "info",
+    ))
+    return response, EXIT_OK
+
+
+def find_prepared_record(root: Path, request: dict[str, Any], audit: dict[str, Any]) -> tuple[Path, dict[str, Any]]:
+    ledger = ledger_api()
+    found = ledger.find_invocation(root, invocation_ref=audit["invocation_ref"])
+    if not found:
+        raise RequestError("No durable UCAS prepare reservation exists for this invocation_ref.")
+    path, record = found
+    for field, expected in (
+        ("invocation_ref", audit["invocation_ref"]), ("idempotency_key", audit["idempotency_key"]),
+        ("package_sha256", audit["package_sha256"]), ("calculation_operation", audit["calculation_operation"]),
+        ("resource_profile_id", audit["resource_profile_id"]),
+    ):
+        if record.get(field) != expected:
+            raise RequestError("The existing UCAS invocation reservation is not bound to this exact request/package.")
+    return path, record
+
+
+def prepare(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    try:
+        root, alias, _ = local_connection_settings()
+        audit = validate_preflight(request)
+        audit["alias"] = alias
+        base = remote_project_directory(audit["config"])
+        key = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()
+        remote_dir = str(PurePosixPath(base) / "jobs" / key[:32])
+        job_name = "ucas-" + key[:24]
+        ledger = ledger_api()
+        found = ledger.find_invocation(root, invocation_ref=audit["invocation_ref"])
+        if found:
+            path, record = found
+            for field, expected in (
+                ("idempotency_key", audit["idempotency_key"]), ("package_sha256", audit["package_sha256"]),
+                ("calculation_operation", audit["calculation_operation"]), ("resource_profile_id", audit["resource_profile_id"]),
+            ):
+                if record.get(field) != expected:
+                    raise RequestError("The invocation_ref is already reserved for a different immutable package.")
+            if record.get("job_id") or record.get("state") in {"SUBMITTED", "SUBMISSION_UNKNOWN", "SUBMITTING"}:
+                response.update(response_for_record(request, record, "SUBMITTED" if record.get("job_id") else "SUBMISSION_UNKNOWN"))
+                response["diagnostics"].append(diagnostic("EXISTING_INVOCATION_REUSED", "The existing UCAS ledger reservation/job was reused; prepare did not create a second workspace or job.", "info"))
+                return response, EXIT_OK if record.get("job_id") else EXIT_UNKNOWN
+            if record.get("state") == "PREPARED":
+                response.update(response_for_record(request, record, "PREPARED"))
+                response["diagnostics"].append(diagnostic("PREPARED_INVOCATION_REUSED", "The existing prepared UCAS workspace was reused without restaging or overwriting files.", "info"))
+                return response, EXIT_OK
+            owner_token = record.get("remote", {}).get("workspace_token")
+            if not isinstance(owner_token, str) or not re.fullmatch(r"[0-9a-f]{64}", owner_token):
+                raise RequestError("The existing prepare reservation has no valid workspace ownership marker.")
+        else:
+            owner_token = secrets.token_hex(32)
+            script_bytes = audit["rendered_script"]
+            record = record_for_preparation(root, audit, request, remote_dir, job_name, owner_token,
+                                            audit["script_sha256"], len(script_bytes))
+            path, record, created = ledger.reserve_invocation(root, record)
+            if not created:
+                raise RequestError("The invocation reservation was concurrently created; re-run prepare to reconcile it safely.")
+        if not ensure_remote_workspace(alias, remote_dir, owner_token):
+            raise RequestError("The reserved UCAS remote workspace could not be created or its ownership marker did not match.")
+        for item in audit["files"]:
+            stage_one_file(alias, remote_dir, item["relative_path"], item["local_path"], item["sha256"])
+        with tempfile.TemporaryDirectory(prefix="ucas-slurm-") as temporary:
+            generated = Path(temporary) / "job.slurm"
+            generated.write_bytes(audit["rendered_script"])
+            stage_one_file(alias, remote_dir, "job.slurm", generated, audit["script_sha256"])
+        _, updated = ledger.update_invocation(root, audit["invocation_ref"], {
+            "state": "PREPARED", "status": "PREPARED", "remote": {
+                **record.get("remote", {}), "connection_alias": alias, "directory": remote_dir,
+                "workspace_token": owner_token, "job_name": job_name,
+            },
+            "generated_script_sha256": audit["script_sha256"],
+            "slurm": {**record.get("slurm", {}), "state": "PREPARED"},
+        })
+        response.update(response_for_record(request, updated, "PREPARED"))
+        response["script_sha256"] = audit["script_sha256"]
+        response["resource_profile_id"] = audit["resource_profile_id"]
+        response["diagnostics"].append(diagnostic(
+            "UCAS_PACKAGE_PREPARED",
+            "Only declared immutable input files and the backend-rendered Slurm template were staged into the owner-marked workspace. No sbatch command was run.",
+            "info",
+        ))
+        return response, EXIT_OK
+    except (RequestError, OSError, subprocess.TimeoutExpired) as exc:
+        response["diagnostics"].append(diagnostic("PREPARE_FAILED_CLOSED", str(exc) if isinstance(exc, RequestError) else "UCAS prepare staging did not complete; no submission was attempted."))
+        return response, EXIT_BLOCKED
+
+
+def issue_authorization(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    if request.get("operation") != "submit":
+        response["diagnostics"].append(diagnostic("AUTHORIZATION_REQUEST_INVALID", "The --authorize mode requires a submit request."))
+        return response, EXIT_BLOCKED
+    if not sys.stdin.isatty():
+        response["diagnostics"].append(diagnostic("INTERACTIVE_OWNER_APPROVAL_REQUIRED", "Authorization credentials can only be issued from an interactive owner terminal; non-interactive calls are denied."))
+        return response, EXIT_BLOCKED
+    try:
+        root, _, _ = local_connection_settings()
+        audit = validate_callable_package(request, root)
+        _, record = find_prepared_record(root, request, audit)
+    except (RequestError, OSError) as exc:
+        response["diagnostics"].append(diagnostic("AUTHORIZATION_BINDING_INVALID", str(exc) if isinstance(exc, RequestError) else "The local UCAS authorization context is unavailable."))
+        return response, EXIT_BLOCKED
+    if record.get("state") != "PREPARED" or record.get("job_id"):
+        response["diagnostics"].append(diagnostic("AUTHORIZATION_REQUIRES_PREPARED_INVOCATION", "Owner approval can only be issued for the exact PREPARED invocation reservation."))
+        return response, EXIT_BLOCKED
+    phrase = "AUTHORIZE UCAS SUBMIT " + audit["package_sha256"] + " " + audit["calculation_operation"]
+    print("Review the package and type this exact phrase to authorize one submission:", file=sys.stderr)
+    print(phrase, file=sys.stderr)
+    try:
+        entered = input("Approval phrase: ")
+    except EOFError:
+        entered = ""
+    if not hmac.compare_digest(entered.strip(), phrase):
+        response["diagnostics"].append(diagnostic("OWNER_APPROVAL_NOT_CONFIRMED", "The exact approval phrase was not entered; no authorization credential was issued."))
+        return response, EXIT_BLOCKED
+    credential = secrets.token_urlsafe(32)
+    authorization_ref = "ucas-owner-approval:" + uuid.uuid4().hex
+    now = datetime.now(timezone.utc)
+    auth_record = {
+        "authorization_ref": authorization_ref,
+        "credential_sha256": hashlib.sha256(credential.encode("utf-8")).hexdigest(),
+        "package_sha256": audit["package_sha256"],
+        "calculation_operation": audit["calculation_operation"],
+        "issued_at_utc": now.isoformat(timespec="seconds"),
+        "expires_at_utc": (now + timedelta(minutes=10)).isoformat(timespec="seconds"),
+        "consumed_at_utc": None,
+    }
+    ledger = ledger_api()
+    _, updated = ledger.update_invocation(root, audit["invocation_ref"], {"authorization": auth_record})
+    response.update(response_for_record(request, updated, "PREPARED"))
+    response["authorization"] = {
+        "authorization_ref": authorization_ref, "credential": credential,
+        "package_sha256": audit["package_sha256"],
+        "calculation_operation": audit["calculation_operation"],
+        "expires_at_utc": auth_record["expires_at_utc"],
+    }
+    response["diagnostics"].append(diagnostic(
+        "OWNER_APPROVAL_CREDENTIAL_ISSUED",
+        "A one-time credential bound to this invocation, exact package SHA-256 and calculation_operation was issued after interactive owner confirmation. It expires in ten minutes and is returned only once.",
+        "info",
+    ))
+    return response, EXIT_OK
+
+
+def submit(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    try:
+        root, alias, _ = local_connection_settings()
+        audit = validate_callable_package(request, root)
+        _, record = find_prepared_record(root, request, audit)
+        if record.get("job_id"):
+            response.update(response_for_record(request, record, "SUBMITTED"))
+            response["diagnostics"].append(diagnostic("IDEMPOTENT_SUBMIT_REUSED", "This invocation already has a bound UCAS Job ID; sbatch was not called again.", "info"))
+            return response, EXIT_OK
+        current_state = record.get("state")
+        if current_state in {"SUBMITTING", "SUBMISSION_UNKNOWN"}:
+            response.update(response_for_record(request, record, "SUBMISSION_UNKNOWN"))
+            response["diagnostics"].append(diagnostic("RECONCILIATION_REQUIRED", "A previous submit may have reached Slurm. Reconcile this invocation_ref; resubmission is forbidden.", "error"))
+            return response, EXIT_UNKNOWN
+        if current_state != "PREPARED":
+            raise RequestError("submit requires an existing PREPARED reservation in the UCAS job-record ledger.")
+        authorization = request.get("authorization")
+        stored = record.get("authorization")
+        if not isinstance(authorization, dict) or not isinstance(stored, dict):
+            raise RequestError("A one-time interactive owner authorization credential is required.")
+        credential = authorization.get("credential")
+        if not isinstance(credential, str) or not credential:
+            raise RequestError("authorization.credential is missing.")
+        binding = (
+            authorization.get("authorization_ref") == stored.get("authorization_ref")
+            and authorization.get("package_sha256") == audit["package_sha256"] == stored.get("package_sha256")
+            and authorization.get("calculation_operation") == audit["calculation_operation"] == stored.get("calculation_operation")
+            and stored.get("package_sha256") == record.get("package_sha256")
+            and stored.get("calculation_operation") == record.get("calculation_operation")
+            and not stored.get("consumed_at_utc")
+        )
+        expected_credential = stored.get("credential_sha256", "")
+        actual_credential = hashlib.sha256(credential.encode("utf-8")).hexdigest()
+        if not binding or not isinstance(expected_credential, str) or not hmac.compare_digest(actual_credential, expected_credential):
+            raise RequestError("The owner authorization credential is absent, already consumed, or mismatched to this exact package_sha256/calculation_operation.")
+        try:
+            expires = datetime.fromisoformat(str(stored.get("expires_at_utc", "")).replace("Z", "+00:00"))
+        except ValueError:
+            raise RequestError("The owner authorization credential has an invalid expiry.")
+        if expires.tzinfo is None or expires <= datetime.now(timezone.utc):
+            raise RequestError("The owner authorization credential has expired.")
+        remote = record.get("remote", {})
+        remote_dir = remote.get("directory")
+        job_name = remote.get("job_name")
+        if not isinstance(remote_dir, str) or not isinstance(job_name, str) or not re.fullmatch(r"ucas-[0-9a-f]{24}", job_name):
+            raise RequestError("The durable prepared job record is missing its validated remote workspace identity.")
+        ledger = ledger_api()
+        consumed_auth = dict(stored)
+        consumed_auth["consumed_at_utc"] = utc_now()
+        _, record = ledger.update_invocation(root, audit["invocation_ref"], {
+            "state": "SUBMITTING", "status": "SUBMITTING",
+            "authorization": consumed_auth,
+            "slurm": {**record.get("slurm", {}), "state": "SUBMITTING"},
+        })
+        primary = safe_relative_path(audit["primary_relative_path"], "primary input")
+        output = safe_relative_path(audit["cp2k_output_relative_path"], "CP2K output")
+        submit_script = "\n".join([
+            "set -euo pipefail",
+            "cd -- " + shlex.quote(remote_dir),
+            "set +e",
+            'sbatch_output="$(sbatch --parsable job.slurm ' + shlex.quote(primary) + " " + shlex.quote(output) + ' 2>&1)"',
+            "sbatch_rc=$?",
+            "set -e",
+            'printf "%s\\n" "$sbatch_output"',
+            'printf "__UCAS_SBATCH_RC__%s\\n" "$sbatch_rc"',
+        ])
+        try:
+            submitted = run_ssh(alias, submit_script, timeout=90)
+        except (OSError, subprocess.TimeoutExpired):
+            _, unknown = ledger.update_invocation(root, audit["invocation_ref"], {
+                "state": "SUBMISSION_UNKNOWN", "status": "SUBMISSION_UNKNOWN",
+                "slurm": {**record.get("slurm", {}), "state": "UNKNOWN"},
+            })
+            response.update(response_for_record(request, unknown, "SUBMISSION_UNKNOWN"))
+            response["diagnostics"].append(diagnostic("SBATCH_RESPONSE_LOST", "The submit transport ended without a trustworthy sbatch receipt. The durable reservation is retained; reconcile by invocation_ref and do not resubmit."))
+            return response, EXIT_UNKNOWN
+        marker = re.search(r"(?m)^__UCAS_SBATCH_RC__([0-9]+)\s*$", submitted.stdout or "")
+        if submitted.returncode != 0 or not marker:
+            _, unknown = ledger.update_invocation(root, audit["invocation_ref"], {
+                "state": "SUBMISSION_UNKNOWN", "status": "SUBMISSION_UNKNOWN",
+                "slurm": {**record.get("slurm", {}), "state": "UNKNOWN"},
+            })
+            response.update(response_for_record(request, unknown, "SUBMISSION_UNKNOWN"))
+            response["diagnostics"].append(diagnostic("SBATCH_RESPONSE_UNVERIFIABLE", "The SSH/sbatch boundary returned no complete, trustworthy submission receipt. Reconcile this exact invocation; no retry was attempted."))
+            return response, EXIT_UNKNOWN
+        if int(marker.group(1)) != 0:
+            _, rejected = ledger.update_invocation(root, audit["invocation_ref"], {
+                "state": "SUBMISSION_REJECTED", "status": "FAILED",
+                "slurm": {**record.get("slurm", {}), "state": "UNKNOWN"},
+            })
+            response.update(response_for_record(request, rejected, "FAILED"))
+            response["diagnostics"].append(diagnostic("SBATCH_REJECTED", "Slurm returned a confirmed non-zero sbatch status. This invocation is closed to automatic retry; inspect the local UCAS diagnostic channel and prepare a new invocation after correction."))
+            return response, EXIT_BLOCKED
+        output_text = (submitted.stdout or "").split(marker.group(0))[0]
+        job_matches = re.findall(r"(?m)^\s*([0-9]+(?:_[0-9]+)?)(?:;[A-Za-z0-9_.-]+)?\s*$", output_text)
+        if len(job_matches) != 1:
+            _, unknown = ledger.update_invocation(root, audit["invocation_ref"], {
+                "state": "SUBMISSION_UNKNOWN", "status": "SUBMISSION_UNKNOWN",
+                "slurm": {**record.get("slurm", {}), "state": "UNKNOWN"},
+            })
+            response.update(response_for_record(request, unknown, "SUBMISSION_UNKNOWN"))
+            response["diagnostics"].append(diagnostic("SBATCH_JOB_ID_UNPARSEABLE", "Slurm reported success but did not return one unambiguous numeric Job ID. Reconcile by the unique UCAS job name; do not resubmit."))
+            return response, EXIT_UNKNOWN
+        job_id = job_matches[0]
+        _, submitted_record = ledger.update_invocation(root, audit["invocation_ref"], {
+            "state": "SUBMITTED", "status": "SUBMITTED", "job_id": job_id,
+            "slurm": {**record.get("slurm", {}), "state": "SUBMITTED"},
+        })
+        _, promoted = ledger.bind_invocation_job(root, audit["invocation_ref"], job_id)
+        response.update(response_for_record(request, promoted, "SUBMITTED"))
+        response["backend_job_ref"] = {"kind": "ucas_slurm_job", "value": job_id}
+        response["job_record_ref"] = "ucas-hpc-job-record:" + job_id
+        response["diagnostics"].append(diagnostic("UCAS_JOB_SUBMITTED", "Slurm returned a verified Job ID and the existing UCAS job-record ledger was atomically bound to it.", "info"))
+        return response, EXIT_OK
+    except (RequestError, OSError, ValueError) as exc:
+        response["diagnostics"].append(diagnostic("SUBMIT_BLOCKED", str(exc) if isinstance(exc, RequestError) else "The existing UCAS authorization or job-record state could not be verified. No sbatch command was run."))
+        return response, EXIT_BLOCKED
+
+
+def find_scheduler_job(alias: str, job_name: str) -> tuple[list[str], bool]:
+    if not re.fullmatch(r"ucas-[0-9a-f]{24}", job_name):
+        return [], False
+    command = "\n".join([
+        "set -euo pipefail",
+        "name=" + shlex.quote(job_name),
+        'printf "%s\\n" "__UCAS_SQUEUE_BEGIN__"',
+        'squeue -h -n "$name" -o "%A|%j" || true',
+        'printf "%s\\n" "__UCAS_SACCT_BEGIN__"',
+        'sacct -X -n -P --name="$name" --format=JobIDRaw,JobName,State,ExitCode || true',
+    ])
+    try:
+        result = run_ssh(alias, command, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return [], False
+    if result.returncode != 0:
+        return [], False
+    text = result.stdout or ""
+    if "__UCAS_SQUEUE_BEGIN__" not in text or "__UCAS_SACCT_BEGIN__" not in text:
+        return [], False
+    names: set[str] = set()
+    after_squeue = text.split("__UCAS_SQUEUE_BEGIN__", 1)[1].split("__UCAS_SACCT_BEGIN__", 1)[0]
+    after_sacct = text.split("__UCAS_SACCT_BEGIN__", 1)[1]
+    for line in after_squeue.splitlines():
+        fields = line.strip().split("|")
+        if len(fields) == 2 and fields[1] == job_name and JOB_ID_RE.fullmatch(fields[0]):
+            names.add(fields[0])
+    for line in after_sacct.splitlines():
+        fields = line.strip().split("|")
+        if len(fields) >= 2 and fields[1] == job_name and JOB_ID_RE.fullmatch(fields[0]):
+            names.add(fields[0])
+    return sorted(names), True
+
+
+def reconcile(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    job = request.get("job")
+    if isinstance(job, dict) and job.get("job_id"):
+        return query_existing_job(request, reconciliation=True)
+    response = response_base(request, "SUBMISSION_UNKNOWN")
+    invocation_ref = request.get("invocation_ref")
+    if not isinstance(invocation_ref, str) or not invocation_ref.strip():
+        response["diagnostics"].append(diagnostic("INVOCATION_REFERENCE_REQUIRED", "reconcile requires the exact invocation_ref or a known Slurm Job ID."))
+        return response, EXIT_BLOCKED
+    try:
+        root, alias, _ = local_connection_settings()
+        ledger = ledger_api()
+        found = ledger.find_invocation(root, invocation_ref=invocation_ref)
+        if not found:
+            response["diagnostics"].append(diagnostic("INVOCATION_RESERVATION_NOT_FOUND", "No matching invocation_ref exists in the existing UCAS job-record ledger; no scheduler query or resubmission was attempted."))
+            return response, EXIT_UNKNOWN
+        _, record = found
+        supplied_key = request.get("idempotency_key")
+        if supplied_key and supplied_key != record.get("idempotency_key"):
+            raise RequestError("idempotency_key does not match the durable invocation reservation.")
+        supplied_package = request.get("package", {})
+        supplied_sha = supplied_package.get("sha256") if isinstance(supplied_package, dict) else None
+        if supplied_sha and supplied_sha != record.get("package_sha256"):
+            raise RequestError("package.sha256 does not match the durable invocation reservation.")
+        if record.get("job_id"):
+            job_request = dict(request)
+            job_request["job"] = {"job_id": str(record["job_id"])}
+            return query_existing_job(job_request, reconciliation=True)
+        state = record.get("state")
+        if state == "PREPARED":
+            response.update(response_for_record(request, record, "PREPARED"))
+            response["diagnostics"].append(diagnostic("INVOCATION_PREPARED_NO_SUBMISSION", "The exact invocation is prepared but has no Slurm Job ID. Reconcile did not submit it.", "info"))
+            return response, EXIT_OK
+        if state not in {"SUBMITTING", "SUBMISSION_UNKNOWN"}:
+            response["state"] = "BLOCKED"
+            response["diagnostics"].append(diagnostic("INVOCATION_NOT_SUBMITTED", "The durable invocation is not in an uncertain submission state; reconcile will not submit or advance it."))
+            return response, EXIT_BLOCKED
+        job_name = record.get("remote", {}).get("job_name")
+        if not isinstance(job_name, str):
+            raise RequestError("The durable invocation record has no unique scheduler marker.")
+        found_jobs, query_ok = find_scheduler_job(alias, job_name)
+        if not query_ok:
+            response["diagnostics"].append(diagnostic("SCHEDULER_RECONCILIATION_UNAVAILABLE", "UCAS could not complete the read-only exact-job-name lookup. No resubmission was attempted."))
+            return response, EXIT_UNKNOWN
+        if len(found_jobs) != 1:
+            response["diagnostics"].append(diagnostic(
+                "SUBMISSION_STILL_UNKNOWN",
+                "The exact invocation marker did not resolve to exactly one Slurm Job ID. A zero or ambiguous match remains SUBMISSION_UNKNOWN; never resubmit this invocation.",
+            ))
+            response["diagnostics"].append(diagnostic("NO_RESUBMISSION_ATTEMPTED", "Reconcile is read-only and never issues sbatch.", "info"))
+            return response, EXIT_UNKNOWN
+        job_id = found_jobs[0]
+        _, updated = ledger.update_invocation(root, invocation_ref, {
+            "state": "SUBMITTED", "status": "SUBMITTED", "job_id": job_id,
+            "slurm": {**record.get("slurm", {}), "state": "SUBMITTED"},
+        })
+        _, promoted = ledger.bind_invocation_job(root, invocation_ref, job_id)
+        job_request = dict(request)
+        job_request["job"] = {"job_id": job_id}
+        return query_existing_job(job_request, reconciliation=True)
+    except (RequestError, OSError, ValueError) as exc:
+        response["state"] = "BLOCKED"
+        response["diagnostics"].append(diagnostic("RECONCILIATION_BLOCKED", str(exc) if isinstance(exc, RequestError) else "The existing UCAS invocation ledger could not be read safely."))
+        return response, EXIT_BLOCKED
+
+
+def collect(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    created_paths: list[Path] = []
+    try:
+        root, alias, _ = local_connection_settings()
+        audit = validate_callable_package(request, root)
+        _, record = find_prepared_record(root, request, audit)
+        job_id = record.get("job_id")
+        if not isinstance(job_id, str) or not JOB_ID_RE.fullmatch(job_id):
+            raise RequestError("collect requires the exact invocation to be bound to a known Slurm Job ID.")
+        declared = record.get("selected_outputs")
+        if not isinstance(declared, list) or not declared:
+            raise RequestError("The existing job record contains no declared output allowlist.")
+        if declared != audit["outputs"]:
+            raise RequestError("The requested collect outputs do not exactly match the immutable prepared output allowlist.")
+        job_request = dict(request)
+        job_request["job"] = {"job_id": job_id}
+        current, code = query_existing_job(job_request, reconciliation=False)
+        if code != EXIT_OK or current.get("state") != "COMPLETED":
+            response["state"] = current.get("state", "UNKNOWN")
+            response["diagnostics"].append(diagnostic("COLLECTION_REQUIRES_COMPLETED_JOB", "Only a UCAS record with Slurm completion and the recorded application success marker may be collected."))
+            return response, EXIT_BLOCKED
+        remote_dir = record.get("remote", {}).get("directory")
+        primary_path = record.get("primary_input", {}).get("path")
+        if not isinstance(remote_dir, str) or not isinstance(primary_path, str):
+            raise RequestError("The existing UCAS job record is missing its native remote/local directory binding.")
+        destination_root = Path(primary_path).expanduser().resolve(strict=False).parent
+        if not destination_root.is_dir():
+            raise RequestError("The primary local input directory is unavailable; collect will not create a new directory.")
+        for output in declared:
+            relative = output["relative_path"].replace("%j", job_id)
+            relative = safe_relative_path(relative, "selected output relative_path")
+            remote_path = str(PurePosixPath(remote_dir) / relative)
+            remote_sha, error = remote_file_digest(alias, remote_path)
+            if error or not remote_sha or not SHA256_RE.fullmatch(remote_sha):
+                raise RequestError("A declared UCAS output is missing or could not be hashed safely.")
+            if output.get("sha256") and output["sha256"] != remote_sha:
+                raise RequestError("A declared output SHA-256 does not match the remote bytes.")
+            candidate = destination_root / PurePosixPath(relative).name
+            if candidate.exists():
+                if candidate.is_symlink() or not candidate.is_file():
+                    raise RequestError("A local result destination exists but is not a regular file.")
+                if sha256_file(candidate) != remote_sha:
+                    candidate = destination_root / (candidate.stem + "." + job_id + candidate.suffix)
+            if candidate.exists():
+                if candidate.is_symlink() or not candidate.is_file() or sha256_file(candidate) != remote_sha:
+                    raise RequestError("A collision-safe result filename already exists with different bytes; no overwrite was performed.")
+            else:
+                target = alias + ":" + shlex.quote(remote_path)
+                copied = subprocess.run(
+                    ["scp", "-q", "--", target, str(candidate)],
+                    capture_output=True, text=True, timeout=180, check=False,
+                )
+                if copied.returncode != 0:
+                    raise RequestError("An explicitly selected result file could not be retrieved.")
+                created_paths.append(candidate)
+                if sha256_file(candidate) != remote_sha:
+                    candidate.unlink(missing_ok=True)
+                    created_paths.remove(candidate)
+                    raise RequestError("The downloaded result failed local SHA-256 verification.")
+            response["outputs"].append({
+                "artifact_ref": output["artifact_ref"], "role": output["role"],
+                "format_id": output["format_id"], "sha256": remote_sha,
+                "local_path": str(candidate.resolve()),
+                "uri": candidate.resolve().as_uri(),
+            })
+        ledger = ledger_api()
+        ledger.record_invocation_results(root, job_id, [item["local_path"] for item in response["outputs"]])
+        response["state"] = "COMPLETED"
+        response["package_sha256"] = audit["package_sha256"]
+        response["backend_job_ref"] = {"kind": "ucas_slurm_job", "value": job_id}
+        response["job_record_ref"] = "ucas-hpc-job-record:" + job_id
+        response["diagnostics"].append(diagnostic("DECLARED_OUTPUTS_COLLECTED", "Only the immutable package's declared output files were retrieved and re-hashed locally.", "info"))
+        return response, EXIT_OK
+    except (RequestError, OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        for path in created_paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        response["diagnostics"].append(diagnostic("COLLECTION_BLOCKED", str(exc) if isinstance(exc, RequestError) else "Selected output retrieval or integrity verification did not complete."))
+        return response, EXIT_BLOCKED
 
 
 def capabilities(_: dict[str, Any]) -> tuple[dict[str, Any], int]:
     response = response_base({"operation": "capabilities"}, "READY")
     response["capabilities"] = {
         "capabilities": {"supported": True, "side_effects": "none"},
-        "preflight": {"supported": True, "side_effects": "local_read_only", "validates": [
-            "explicit file references and SHA-256", "complete supplied Slurm script envelope",
-            "resource-profile shape", "canonical package digest binding"
-        ]},
+        "supported_operations": ["capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"],
+        "preflight": {"supported": True, "side_effects": "local_read_only", "requires_backend_profile_id": True, "renders_backend_slurm_template": True},
+        "validate_input": {"supported": True, "side_effects": "temporary_ucas_staging_then_cleanup", "scope": "cp2k_operations", "validates": ["CP2K --version", "executable path and SHA-256", "remote input SHA-256", "CP2K --check"], "never_submits": True},
+        "prepare": {"supported": True, "side_effects": "remote_explicit_file_staging", "renders_slurm_script": True, "requires_resource_profile_id": True, "never_submits": True},
+        "submit": {"supported": True, "side_effects": "one_slurm_submission", "requires_one_time_interactive_owner_credential": True, "authorization_binding": ["package_sha256", "calculation_operation"], "reserves_before_sbatch": True},
         "status": {"supported": True, "side_effects": "read_only_scheduler_query", "uses": "existing hpc_job_record.py ledger"},
-        "reconcile": {"supported": True, "scope": "known_job_id_only", "never_resubmits": True},
-        "prepare": {"supported": False, "blocker": "REMOTE_STAGING_NOT_IMPLEMENTED"},
-        "submit": {"supported": False, "blocker": "SAFE_SUBMISSION_NOT_IMPLEMENTED"},
-        "collect": {"supported": False, "blocker": "RESULT_COLLECTION_API_NOT_IMPLEMENTED"},
+        "reconcile": {"supported": True, "scope": "invocation_ref_or_known_job_id", "scheduler_lookup": "unique backend-generated job_name", "never_resubmits": True},
+        "collect": {"supported": True, "side_effects": "explicit_selected_output_retrieval", "requires_completed_record": True, "returns": ["sha256", "local_path", "file_uri"]},
     }
     return response, EXIT_OK
 
@@ -500,36 +1282,11 @@ def reconcile(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
 
 def blocked_operation(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    operation = request.get("operation")
     response = response_base(request, "BLOCKED")
-    if operation == "prepare":
-        code = "REMOTE_STAGING_NOT_IMPLEMENTED"
-        message = "The current Skill documents SCP staging but has no reusable machine-callable staging helper. The CLI will not invent a second transfer workflow."
-    elif operation == "submit":
-        auth = request.get("authorization")
-        package_sha = request.get("package", {}).get("sha256") if isinstance(request.get("package"), dict) else None
-        valid_auth = (
-            isinstance(auth, dict)
-            and auth.get("decision") == "APPROVED"
-            and auth.get("operation") == "submit"
-            and isinstance(auth.get("reference"), str) and bool(auth.get("reference").strip())
-            and auth.get("package_sha256") == package_sha
-            and isinstance(package_sha, str) and bool(SHA256_RE.fullmatch(package_sha.lower()))
-        )
-        if not valid_auth:
-            code = "AUTHORIZATION_BINDING_INVALID"
-            message = "Submission requires an explicit APPROVED authorization reference bound to operation=submit and the exact package SHA-256. No scheduler command was run."
-        else:
-            code = "SAFE_SUBMISSION_NOT_IMPLEMENTED"
-            message = (
-                "The current UCAS workflow has no machine-enforceable user-authorization receipt, durable pre-submit idempotency reservation, "
-                "or safe invocation_ref-to-job reconciliation. The existing job record is created only after sbatch returns. "
-                "Submission is therefore fail-closed even with a digest-bound authorization assertion."
-            )
-    else:  # collect
-        code = "RESULT_COLLECTION_API_NOT_IMPLEMENTED"
-        message = "The Skill documents selective SCP retrieval and SHA-256 checks but has no reusable machine-callable collection helper. No files were downloaded."
-    response["diagnostics"].append(diagnostic(code, message))
+    response["diagnostics"].append(diagnostic(
+        "OPERATION_NOT_IMPLEMENTED",
+        "The requested operation is not implemented by this UCAS callable-interface revision.",
+    ))
     return response, EXIT_BLOCKED
 
 
@@ -540,10 +1297,18 @@ def execute(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         return capabilities(request)
     if operation == "preflight":
         return preflight(request)
+    if operation == "validate_input":
+        return validate_input(request)
+    if operation == "prepare":
+        return prepare(request)
+    if operation == "submit":
+        return submit(request)
     if operation == "status":
         return query_existing_job(request, reconciliation=False)
     if operation == "reconcile":
         return reconcile(request)
+    if operation == "collect":
+        return collect(request)
     return blocked_operation(request)
 
 
@@ -558,17 +1323,19 @@ def load_request(raw_path: str) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--request", required=True, help="UTF-8 JSON request file, or '-' to read stdin")
+    parser.add_argument("--authorize", action="store_true",
+                        help="issue a one-time owner credential after interactive confirmation; does not submit")
     args = parser.parse_args(argv)
     try:
         request = load_request(args.request)
-        response, code = execute(request)
+        response, code = issue_authorization(request) if args.authorize else execute(request)
     except (OSError, json.JSONDecodeError, RequestError, TypeError) as exc:
         request = {}
         response = response_base(request, "BLOCKED")
         message = str(exc) if isinstance(exc, (json.JSONDecodeError, RequestError)) else "The request file could not be read."
         response["diagnostics"].append(diagnostic("INVALID_REQUEST", message))
         code = EXIT_INVALID_REQUEST
-    except Exception as exc:  # keep the process boundary machine-readable
+    except Exception as exc:
         request = {}
         response = response_base(request, "BLOCKED")
         response["diagnostics"].append(diagnostic("INTERNAL_INTERFACE_ERROR", type(exc).__name__))
@@ -579,6 +1346,3 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{first.get('code')}: {first.get('message')}", file=sys.stderr)
     return code
 
-
-if __name__ == "__main__":
-    raise SystemExit(main())
