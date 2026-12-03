@@ -185,6 +185,353 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def local_connection_settings() -> tuple[Path, str, str]:
+    """Resolve UCAS project/connection settings locally, never from Pipeline JSON."""
+    configured_root = os.environ.get("UCAS_HPC_PROJECT_ROOT", "").strip()
+    try:
+        root = (
+            Path(configured_root).expanduser().resolve(strict=True)
+            if configured_root
+            else Path(__file__).resolve().parents[4]
+        )
+    except OSError as exc:
+        raise RequestError("The local UCAS project workspace is unavailable.") from exc
+    if not root.is_dir():
+        raise RequestError("The local UCAS project workspace is not a directory.")
+
+    configured_file = os.environ.get("UCAS_HPC_CONFIG", "").strip()
+    config_path = Path(configured_file).expanduser() if configured_file else root / "hpc-project.json"
+    config: dict[str, Any] = {}
+    if config_path.exists():
+        try:
+            config = json.loads(config_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise RequestError("The local hpc-project.json configuration is unreadable.") from exc
+        if not isinstance(config, dict):
+            raise RequestError("The local hpc-project.json root must be an object.")
+    elif configured_file:
+        raise RequestError("UCAS_HPC_CONFIG points to a file that does not exist.")
+
+    alias = config.get("connection_alias", "hpc")
+    software = config.get("software", {})
+    preferred = software.get("preferred_modules", {}) if isinstance(software, dict) else {}
+    module_name = preferred.get("cp2k", "cp2k/2025.2-openmpi") if isinstance(preferred, dict) else "cp2k/2025.2-openmpi"
+    if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
+        raise RequestError("The local UCAS SSH connection alias is invalid.")
+    if not isinstance(module_name, str) or not re.fullmatch(r"[A-Za-z0-9_./:+-]{1,128}", module_name):
+        raise RequestError("The local configured CP2K module identifier is invalid.")
+    return root, alias, module_name
+
+
+
+def run_ssh(alias: str, script: str, timeout: int = 60) -> subprocess.CompletedProcess[str]:
+    """Run one fixed-shape remote Bash script; never build a shell command from a request string."""
+    remote_command = "bash -lc " + shlex.quote(script)
+    return subprocess.run(
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", alias, remote_command],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+
+
+
+def input_package_digest(package: dict[str, Any], calculation: dict[str, Any]) -> str:
+    """Digest the portable CP2K input manifest; local machine paths are excluded."""
+    rows = []
+    for row in list(package.get("inputs", [])) + list(package.get("dependencies", [])):
+        rows.append({
+            "artifact_ref": row["artifact_ref"],
+            "sha256": row["sha256"].lower(),
+            "relative_path": row["relative_path"],
+            "role": row["role"],
+            "format_id": row.get("format_id"),
+        })
+    rows.sort(key=lambda row: (row["artifact_ref"], row["relative_path"]))
+    manifest = {
+        "calculation": calculation,
+        "inputs": rows,
+        "selected_outputs": sorted(package.get("selected_outputs", [])),
+    }
+    return hashlib.sha256(canonical_json(manifest)).hexdigest()
+
+
+
+def validate_cp2k_input_manifest(request: dict[str, Any]) -> dict[str, Any]:
+    pipeline = request.get("pipeline")
+    if not isinstance(pipeline, dict) or not all(
+        isinstance(pipeline.get(key), str) and pipeline[key].strip()
+        for key in ("task_ref", "run_ref")
+    ):
+        raise RequestError("pipeline.task_ref and pipeline.run_ref are required.")
+    invocation_ref = request.get("invocation_ref")
+    if not isinstance(invocation_ref, str) or not invocation_ref.strip() or len(invocation_ref) > 200:
+        raise RequestError("invocation_ref must be a stable non-empty string (max 200 chars).")
+    calculation = request.get("calculation")
+    package = request.get("package")
+    if not isinstance(calculation, dict) or not isinstance(package, dict):
+        raise RequestError("calculation and package objects are required.")
+    operation = calculation.get("operation")
+    if not isinstance(operation, str) or not operation.lower().startswith("cp2k."):
+        raise RequestError("validate_input currently supports UCAS CP2K operations only.")
+    inputs = package.get("inputs")
+    dependencies = package.get("dependencies", [])
+    if not isinstance(inputs, list) or not inputs:
+        raise RequestError("package.inputs must contain the primary CP2K input file.")
+    if not isinstance(dependencies, list):
+        raise RequestError("package.dependencies must be an array when supplied.")
+    rows = inputs + dependencies
+    normalized = []
+    seen_refs = set()
+    seen_paths = set()
+    primary_count = 0
+    for index, row in enumerate(rows):
+        portable, local_path = validate_file_entry(row, f"package file[{index}]")
+        if portable["artifact_ref"] in seen_refs:
+            raise RequestError("Duplicate artifact_ref values are not allowed.")
+        seen_refs.add(portable["artifact_ref"])
+        actual = sha256_file(local_path)
+        if actual != portable["sha256"]:
+            raise RequestError(f"SHA-256 mismatch for artifact {portable['artifact_ref']}.")
+        role = row.get("role", "primary_input" if index == 0 else "dependency")
+        if not isinstance(role, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,31}", role):
+            raise RequestError(f"package file[{index}].role is invalid.")
+        relative_path = row.get("relative_path", local_path.name)
+        if not isinstance(relative_path, str) or not relative_path or len(relative_path) > 512:
+            raise RequestError(f"package file[{index}].relative_path is invalid.")
+        if "\\" in relative_path or ":" in relative_path or any(ord(ch) < 32 for ch in relative_path):
+            raise RequestError(f"package file[{index}].relative_path must use safe POSIX path syntax.")
+        parts = relative_path.split("/")
+        rel = PurePosixPath(relative_path)
+        if rel.is_absolute() or any(part in {"", ".", ".."} for part in parts) or any(part.startswith("-") for part in parts):
+            raise RequestError(f"package file[{index}].relative_path must be a safe relative path without traversal.")
+        relative_path = rel.as_posix()
+        if relative_path in seen_paths:
+            raise RequestError("Two package files resolve to the same relative_path.")
+        seen_paths.add(relative_path)
+        if role == "primary_input":
+            primary_count += 1
+        normalized.append({
+            **portable,
+            "local_path": local_path,
+            "relative_path": relative_path,
+            "role": role,
+            "format_id": row.get("format_id"),
+        })
+    if primary_count != 1:
+        raise RequestError("Exactly one package file must have role=primary_input.")
+    selected = package.get("selected_outputs", [])
+    if not isinstance(selected, list) or any(not isinstance(item, str) or not item.strip() for item in selected):
+        raise RequestError("package.selected_outputs must be an array of non-empty output roles or names.")
+    expected = package.get("sha256")
+    if not isinstance(expected, str) or not SHA256_RE.fullmatch(expected.lower()):
+        raise RequestError("package.sha256 must be a 64-character SHA-256 hex digest.")
+    # Keep the request's inputs/dependencies grouping out of the digest: the portable
+    # manifest is sorted by artifact reference and is independent of JSON array layout.
+    digest_package = {"inputs": normalized, "selected_outputs": selected}
+    calculated = input_package_digest(digest_package, calculation)
+    if calculated != expected.lower():
+        raise RequestError("package.sha256 does not match the canonical input manifest digest.")
+    primary = next(row for row in normalized if row["role"] == "primary_input")
+    return {
+        "package_sha256": calculated,
+        "input_digests": [{"artifact_ref": row["artifact_ref"], "sha256": row["sha256"]} for row in normalized],
+        "files": normalized,
+        "primary_relative_path": primary["relative_path"],
+    }
+
+
+
+def validate_input(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Run UCAS-local CP2K --check in a private temporary workspace and always clean it."""
+    response = response_base(request, "BLOCKED")
+    workdir = None
+    alias = None
+    try:
+        root, alias, module_name = local_connection_settings()
+        manifest = validate_cp2k_input_manifest(request)
+    except RequestError as exc:
+        response["diagnostics"].append(diagnostic("INPUT_MANIFEST_INVALID", str(exc)))
+        return response, EXIT_BLOCKED
+    except OSError:
+        response["diagnostics"].append(diagnostic("INPUT_FILE_UNAVAILABLE", "A referenced local input/dependency file could not be read; local paths are not returned."))
+        return response, EXIT_BLOCKED
+
+    validation: dict[str, Any] = {
+        "cp2k_check_status": "not_run",
+        "staged_file_count": len(manifest["files"]),
+    }
+    # An owner-marked random path can be cleaned safely after an interrupted SSH response.
+    cleanup_token = uuid.uuid4().hex
+    workdir_name = ".ucas-hpc-validate-" + cleanup_token
+    failure_code = None
+    failure_message = None
+    try:
+        setup = "\n".join([
+            "set -euo pipefail",
+            "source /etc/profile.d/modules.sh",
+            "module use /public/env/modules/apps",
+            "module use /public/env/modules/tools",
+            "module load " + shlex.quote(module_name),
+        ])
+        initialize_script = setup + "\n" + "\n".join([
+            'work_dir="$HOME/' + workdir_name + '"',
+            'mkdir -m 700 -- "$work_dir"',
+            'printf "%s" ' + shlex.quote(cleanup_token) + ' > "$work_dir/.ucas-owner"',
+            'printf "__UCAS_WORKDIR__%s\n" "$work_dir"',
+            'exe="$(command -v cp2k.psmp)"',
+            'version_out="$("$exe" --version 2>&1)"',
+            'exe_sha="$(sha256sum -- "$exe" | awk \'{print $1}\')"',
+            'printf "%s\n" "__UCAS_CP2K_VERSION_BEGIN__"',
+            'printf "%s\n" "$version_out"',
+            'printf "%s\n" "__UCAS_CP2K_VERSION_END__"',
+            'printf "__UCAS_CP2K_META__%s|%s\n" "$exe" "$exe_sha"',
+        ])
+        initialized = run_ssh(alias, initialize_script, timeout=90)
+        init_output = initialized.stdout or ""
+        work_match = re.search(r"^__UCAS_WORKDIR__(.+)$", init_output, re.M)
+        if work_match:
+            candidate = work_match.group(1).strip()
+            parsed_workdir = PurePosixPath(candidate)
+            if (parsed_workdir.is_absolute()
+                    and parsed_workdir.name == workdir_name
+                    and ".." not in parsed_workdir.parts):
+                workdir = candidate
+        if initialized.returncode != 0:
+            failure_code = "UCAS_CP2K_ENVIRONMENT_UNAVAILABLE"
+            failure_message = "UCAS could not load the configured CP2K module or identify cp2k.psmp."
+        else:
+            meta_match = re.search(r"^__UCAS_CP2K_META__([^\t|]+)\|([0-9a-f]{64})$", init_output, re.M)
+            version_match = re.search(
+                r"__UCAS_CP2K_VERSION_BEGIN__\s*(.*?)\s*__UCAS_CP2K_VERSION_END__",
+                init_output,
+                re.S,
+            )
+            if meta_match:
+                executable_path, executable_sha = meta_match.groups()
+                validation["cp2k_executable_path"] = executable_path
+                validation["cp2k_executable_sha256"] = executable_sha
+            version_evidence = version_match.group(1).strip() if version_match else ""
+            validation["cp2k_version_evidence"] = version_evidence[:4000]
+            parsed_version = re.search(r"CP2K\s+version\s+([0-9][A-Za-z0-9_.+-]*)", version_evidence, re.I)
+            validation["cp2k_version"] = parsed_version.group(1) if parsed_version else None
+            if not meta_match or not workdir or not version_evidence:
+                failure_code = "UCAS_CP2K_ENVIRONMENT_EVIDENCE_INCOMPLETE"
+                failure_message = "The loaded UCAS CP2K environment did not return complete version, executable-integrity and temporary-workspace evidence."
+            else:
+                parents = sorted({
+                    str(PurePosixPath(workdir) / str(PurePosixPath(row["relative_path"]).parent))
+                    for row in manifest["files"]
+                })
+                mkdir_script = "set -euo pipefail\n" + "\n".join(
+                    "mkdir -p -- " + shlex.quote(path) for path in parents
+                )
+                made = run_ssh(alias, mkdir_script, timeout=30)
+                if made.returncode != 0:
+                    failure_code = "INPUT_STAGING_FAILED"
+                    failure_message = "UCAS could not create the private temporary input directories."
+                else:
+                    for row in manifest["files"]:
+                        remote_path = str(PurePosixPath(workdir) / row["relative_path"])
+                        target = alias + ":" + shlex.quote(remote_path)
+                        copied = subprocess.run(
+                            ["scp", "-q", "--", str(row["local_path"]), target],
+                            capture_output=True,
+                            text=True,
+                            timeout=120,
+                            check=False,
+                        )
+                        if copied.returncode != 0:
+                            failure_code = "INPUT_STAGING_FAILED"
+                            failure_message = "An explicitly listed input/dependency could not be staged to the temporary UCAS workspace."
+                            break
+                    if failure_code is None:
+                        verify_and_check = setup + "\n" + "cd -- " + shlex.quote(workdir) + "\n"
+                        for index, row in enumerate(manifest["files"]):
+                            remote_path = str(PurePosixPath(workdir) / row["relative_path"])
+                            verify_and_check += "\n".join([
+                                'actual="$(sha256sum -- ' + shlex.quote(remote_path) + " | awk '{print $1}')\"",
+                                'printf "__UCAS_INPUT_HASH_' + str(index) + '__%s\n" "$actual"',
+                                '[ "$actual" = ' + shlex.quote(row["sha256"]) + " ] || exit 44",
+                            ]) + "\n"
+                        verify_and_check += (
+                            'printf "%s\n" "__UCAS_CP2K_CHECK_BEGIN__"\n'
+                            "cp2k.psmp --check " + shlex.quote(manifest["primary_relative_path"]) + "\n"
+                        )
+                        checked = run_ssh(alias, verify_and_check, timeout=180)
+                        check_output = ((checked.stdout or "") + (checked.stderr or "")).strip()
+                        validation["cp2k_check_output"] = check_output[-12000:]
+                        hash_mismatch = False
+                        for index, row in enumerate(manifest["files"]):
+                            marker = f"__UCAS_INPUT_HASH_{index}__"
+                            found = re.search(r"^" + re.escape(marker) + r"([0-9a-f]{64})$", checked.stdout or "", re.M)
+                            if not found or found.group(1) != row["sha256"]:
+                                hash_mismatch = True
+                        if hash_mismatch:
+                            failure_code = "REMOTE_INPUT_DIGEST_MISMATCH"
+                            failure_message = "A staged UCAS input/dependency digest did not match its immutable local declaration."
+                        elif checked.returncode != 0:
+                            validation["cp2k_check_status"] = "failed"
+                            failure_code = "CP2K_CHECK_FAILED"
+                            failure_message = "The UCAS CP2K executable rejected the input during its read-only --check operation."
+                        else:
+                            validation["cp2k_check_status"] = "passed"
+                            response["state"] = "VALIDATED"
+                            response["package_sha256"] = manifest["package_sha256"]
+                            response["input_digests"] = manifest["input_digests"]
+                            response["validation"] = validation
+    except subprocess.TimeoutExpired:
+        failure_code = "UCAS_VALIDATION_TIMEOUT"
+        failure_message = "The UCAS read-only validation command exceeded its bounded timeout; no submission was attempted."
+    except OSError:
+        failure_code = "UCAS_VALIDATION_TRANSPORT_FAILED"
+        failure_message = "The local SSH/SCP process could not be started; no private paths or transport details are returned."
+    finally:
+        if alias:
+            try:
+                cleanup_script = "\n".join([
+                    "set -euo pipefail",
+                    'work_dir="$HOME/' + workdir_name + '"',
+                    'if [[ ! -e "$work_dir" ]]; then exit 0; fi',
+                    'if [[ -f "$work_dir/.ucas-owner" ]] && [[ "$(cat -- "$work_dir/.ucas-owner")" == '
+                    + shlex.quote(cleanup_token) + ' ]]; then',
+                    '  rm -rf -- "$work_dir"',
+                    'else',
+                    '  echo "temporary workspace ownership marker mismatch" >&2',
+                    '  exit 73',
+                    'fi',
+                ])
+                cleaned = run_ssh(alias, cleanup_script, timeout=30)
+                if cleaned.returncode == 0:
+                    validation["temporary_workspace_cleaned"] = True
+                else:
+                    validation["temporary_workspace_cleaned"] = False
+                    failure_code = "TEMPORARY_WORKSPACE_CLEANUP_FAILED"
+                    failure_message = "The UCAS temporary validation workspace could not be removed safely; inspect the local diagnostic channel before retrying."
+            except (OSError, subprocess.TimeoutExpired):
+                validation["temporary_workspace_cleaned"] = False
+                failure_code = "TEMPORARY_WORKSPACE_CLEANUP_FAILED"
+                failure_message = "The UCAS temporary validation workspace cleanup could not be confirmed."
+    if failure_code:
+        response["state"] = "BLOCKED"
+        if validation.get("cp2k_check_status") == "passed":
+            response["validation"] = validation
+        response["diagnostics"].append(diagnostic(failure_code, failure_message or "UCAS validation did not complete."))
+        return response, EXIT_BLOCKED
+    if response["state"] == "VALIDATED":
+        response["validation"] = validation
+        response["diagnostics"].append(diagnostic(
+            "CP2K_INPUT_VALIDATED",
+            "UCAS CP2K --check passed after remote SHA-256 verification. The private temporary workspace was removed; no job record or Slurm submission was created.",
+            "info",
+        ))
+        return response, EXIT_OK
+    response["diagnostics"].append(diagnostic("UCAS_VALIDATION_INCOMPLETE", "UCAS input validation did not produce a successful check receipt."))
+    return response, EXIT_BLOCKED
+
+
+
 def load_local_project_config(root: Path) -> dict[str, Any]:
     configured = os.environ.get("UCAS_HPC_CONFIG", "").strip()
     path = Path(configured).expanduser() if configured else root / "hpc-project.json"
