@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tuzhidingdong/UCAS_hpc/blob/main/docs/ucas-hpc-response.schema.json",
+  "title": "UCAS HPC callable response v1.0",
+  "type": "object",
+  "required": ["contract_version", "backend_id", "interface_version", "workflow_revision", "operation", "state", "diagnostics", "outputs"],
+  "properties": {
+    "contract_version": {"const": "1.0"},
+    "backend_id": {"const": "ucas_hpc"},
+    "interface_version": {"type": "string"},
+    "workflow_revision": {"type": "string"},
+    "operation": {"type": "string"},
+    "invocation_ref": {"type": ["string", "null"]},
+    "pipeline": {
+      "type": ["object", "null"],
+      "properties": {"task_ref": {"type": ["string", "null"]}, "run_ref": {"type": ["string", "null"]}},
+      "additionalProperties": false
+    },
+    "state": {"enum": ["READY", "VALIDATED", "PREPARED", "SUBMITTED", "PENDING", "RUNNING", "AWAITING_VALIDATION", "COMPLETED", "FAILED", "SUBMISSION_UNKNOWN", "BLOCKED", "UNKNOWN"]},
+    "backend_job_ref": {"type": ["object", "null"]},
+    "job_record_ref": {"type": ["string", "null"]},
+    "package_sha256": {"type": ["string", "null"]},
+    "input_digests": {"type": "array", "items": {"type": "object", "required": ["artifact_ref", "sha256"], "properties": {"artifact_ref": {"type": ["string", "null"]}, "sha256": {"type": ["string", "null"]}}, "additionalProperties": false}},
+    "outputs": {"type": "array"},
+    "diagnostics": {"type": "array", "items": {"type": "object", "required": ["code", "severity", "message"], "properties": {"code": {"type": "string"}, "severity": {"enum": ["info", "warning", "error"]}, "message": {"type": "string"}}, "additionalProperties": false}},
+    "observed_at_utc": {"type": "string"}
+  },
+  "additionalProperties": true
+}
