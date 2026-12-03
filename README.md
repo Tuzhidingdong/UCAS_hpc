@@ -121,3 +121,18 @@ The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment passed module and executa
 - Never cancel jobs without explicit authorization.
 - Never infer GPU support from the presence of a GPU partition. Verify the exact application build and runtime separately.
 - Do not treat cluster-wide free storage as the user's personal quota.
+
+
+## Direct callable interface (contract v1.0)
+
+The installed `hpc-remote-workflow` Skill includes a machine-callable entry point:
+
+```powershell
+python .\\.agents\\skills\\hpc-remote-workflow\\scripts\\ucas_hpc_cli.py --request .\\request.json
+```
+
+It emits exactly one versioned JSON object on stdout and human diagnostics on stderr. The currently executable operations are `capabilities`, local read-only `preflight`, `status` for a known job record, and read-only `reconcile` when the exact Slurm Job ID is already known. Status delegates to the existing `hpc_job_record.py` helper and its existing `.hpc/job-records` ledger; no second ledger is created.
+
+`prepare`, `submit`, and `collect` deliberately return typed `BLOCKED` responses. The existing Skill has no reusable machine-callable staging/collection helper, no complete generic programmatic script-preparation surface, and no machine-enforceable owner-authorization plus pre-submit idempotency/uncertain-submission reconciliation path. A claimed approval object alone is not accepted as authorization. The CLI therefore does not call `scp` or `sbatch` and will not blindly retry an uncertain submission.
+
+See [the v1.0 contract](docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md), [request schema](docs/ucas-hpc-request.schema.json), and [response schema](docs/ucas-hpc-response.schema.json). For a parent process, invoke Python with an argument array; do not construct a shell command string. Local project paths and connection settings stay in the request's local `runtime` object and are never echoed in responses.
