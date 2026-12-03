@@ -31,6 +31,15 @@ ssh hpc "hostname; whoami; pwd"
 
 Expected account and host: `clwang01@login`. A password prompt or authentication failure is a connection problem; do not repeatedly retry passwords or alter server authentication settings.
 
+
+## Machine-callable interface
+
+When a parent process (for example, Computation--pipeline) needs a direct machine call, use this repository's `scripts/ucas_hpc_cli.py` with the versioned JSON contract. In the repository, the contract lives at `../../../docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md`; the installer copies it and both schemas into `references/contracts/` in the installed Skill. Do not invoke OpenCode or another Agent runtime as an intermediary.
+
+The CLI is the source of truth for the operations it advertises: `capabilities`, local `preflight`, known-job `status`, and known-job read-only `reconcile`; status/reconciliation must reuse the existing `scripts/hpc_job_record.py` ledger.
+
+The interface deliberately fails closed for `prepare`, `submit`, and `collect` until this Skill has a callable staging/collection implementation and a machine-enforceable authorization + idempotency + uncertain-submit reconciliation gate. A valid request field is not itself proof of owner approval. Never work around a typed `BLOCKED` or `SUBMISSION_UNKNOWN` response by calling `scp`/`sbatch` from the parent process or by blindly resubmitting. For interactive user-directed operations, follow the UCAS workflow instructions below; the direct machine interface does not yet automate those steps.
+
 ## Task routing
 
 ### Read-only inspection
