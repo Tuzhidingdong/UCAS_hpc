@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, re, shlex, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
