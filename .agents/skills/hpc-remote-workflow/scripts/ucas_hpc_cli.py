@@ -170,12 +170,12 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
     invocation_marker = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()[:24]
     job_name = "ucas-" + invocation_marker
     script_bytes = render_slurm_script(root, audit["profile"], job_name, invocation_marker)
-    with tempfile.NamedTemporaryFile(prefix="ucas-preflight-", suffix=".slurm", delete=True) as stream:
-        stream.write(script_bytes)
-        stream.flush()
+    with tempfile.TemporaryDirectory(prefix="ucas-preflight-") as temporary:
+        candidate = Path(temporary) / "job.slurm"
+        candidate.write_bytes(script_bytes)
         shell = shutil.which("bash")
         if shell:
-            check = subprocess.run([shell, "-n", stream.name], capture_output=True, text=True, timeout=15, check=False)
+            check = subprocess.run([shell, "-n", str(candidate)], capture_output=True, text=True, timeout=15, check=False)
             if check.returncode != 0:
                 raise RequestError("The backend-rendered UCAS Slurm template failed its local Bash syntax check.")
     return {
@@ -183,8 +183,6 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
         "script_sha256": hashlib.sha256(script_bytes).hexdigest(),
         "files_verified": len(audit["files"]),
     }
-
-
 
 
 def load_local_project_config(root: Path) -> dict[str, Any]:
@@ -664,7 +662,7 @@ def prepare(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
         ledger = ledger_api()
         found = ledger.find_invocation(root, invocation_ref=audit["invocation_ref"])
         if found:
-            path, record = found
+            _, record = found
             for field, expected in (
                 ("idempotency_key", audit["idempotency_key"]), ("package_sha256", audit["package_sha256"]),
                 ("calculation_operation", audit["calculation_operation"]), ("resource_profile_id", audit["resource_profile_id"]),
@@ -679,6 +677,8 @@ def prepare(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
                 response.update(response_for_record(request, record, "PREPARED"))
                 response["diagnostics"].append(diagnostic("PREPARED_INVOCATION_REUSED", "The existing prepared UCAS workspace was reused without restaging or overwriting files.", "info"))
                 return response, EXIT_OK
+            if record.get("state") != "PREPARING":
+                raise RequestError("This invocation is in a terminal or unsafe state; use a new invocation_ref after operator review.")
             owner_token = record.get("remote", {}).get("workspace_token")
             if not isinstance(owner_token, str) or not re.fullmatch(r"[0-9a-f]{64}", owner_token):
                 raise RequestError("The existing prepare reservation has no valid workspace ownership marker.")
@@ -687,7 +687,7 @@ def prepare(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
             script_bytes = audit["rendered_script"]
             record = record_for_preparation(root, audit, request, remote_dir, job_name, owner_token,
                                             audit["script_sha256"], len(script_bytes))
-            path, record, created = ledger.reserve_invocation(root, record)
+            _, record, created = ledger.reserve_invocation(root, record)
             if not created:
                 raise RequestError("The invocation reservation was concurrently created; re-run prepare to reconcile it safely.")
         if not ensure_remote_workspace(alias, remote_dir, owner_token):
@@ -715,7 +715,7 @@ def prepare(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
             "info",
         ))
         return response, EXIT_OK
-    except (RequestError, OSError, subprocess.TimeoutExpired) as exc:
+    except (RequestError, OSError, subprocess.TimeoutExpired, ValueError, RuntimeError) as exc:
         response["diagnostics"].append(diagnostic("PREPARE_FAILED_CLOSED", str(exc) if isinstance(exc, RequestError) else "UCAS prepare staging did not complete; no submission was attempted."))
         return response, EXIT_BLOCKED
 
