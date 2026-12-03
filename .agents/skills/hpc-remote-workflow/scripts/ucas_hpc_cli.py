@@ -72,25 +72,12 @@ def package_digest(package: dict[str, Any], calculation: dict[str, Any]) -> str:
 
 
 def workflow_revision() -> str:
-    """Return a sanitized Git revision or content fingerprint for copied Skills."""
+    """Fingerprint the installed UCAS Skill, never the host workspace repository."""
     override = os.environ.get("UCAS_HPC_WORKFLOW_REVISION", "").strip()
     if override and re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", override):
         return override
     here = Path(__file__).resolve().parent
     skill_root = here.parent
-    root = skill_root.parent.parent.parent
-    git_dir = root / ".git"
-    if git_dir.exists():
-        try:
-            result = subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=5, check=False,
-            )
-            revision = result.stdout.strip()
-            if result.returncode == 0 and re.fullmatch(r"[0-9a-f]{40,64}", revision):
-                return "git:" + revision
-        except (OSError, subprocess.TimeoutExpired):
-            pass
     digest = hashlib.sha256()
     for name in ("SKILL.md", "scripts/ucas_hpc_cli.py", "scripts/hpc_job_record.py"):
         path = skill_root / name
@@ -387,7 +374,7 @@ def map_record_state(record: dict[str, Any]) -> str:
     application_ok = record.get("application", {}).get("normal_termination")
     if status == "PASS":
         return "COMPLETED"
-    if status == "FAIL":
+    if status == "FAIL" or application_ok is False:
         return "FAILED"
     if status == "AWAITING_APPLICATION_CHECK":
         return "AWAITING_VALIDATION"
@@ -436,9 +423,7 @@ def query_existing_job(request: dict[str, Any], *, reconciliation: bool) -> tupl
             response["diagnostics"].append(diagnostic("NO_RESUBMISSION_ATTEMPTED", "Reconciliation is read-only; no submission was retried.", "info"))
         return response, EXIT_UNKNOWN
     if sync.returncode != 0:
-        detail = (sync.stderr or sync.stdout or "No diagnostic from the existing helper.").strip()
-        if detail:
-            print(f"Existing UCAS status helper: {detail}", file=sys.stderr)
+        # Do not echo helper output: it may contain machine-local paths or site details.
         response["diagnostics"].append(diagnostic(
             "SCHEDULER_QUERY_UNAVAILABLE",
             "The existing UCAS status helper could not refresh this job. Inspect stderr locally; the response does not expose machine-local paths.",
