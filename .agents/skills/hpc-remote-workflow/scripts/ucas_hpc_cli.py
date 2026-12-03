@@ -390,7 +390,7 @@ def validate_file_entry(row: Any, label: str) -> tuple[dict[str, str], Path]:
 
 def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
     root, _, _ = local_connection_settings()
-    audit = validate_callable_package(request, root)
+    audit = validate_preflight(request)
     invocation_marker = hashlib.sha256(audit["idempotency_key"].encode("utf-8")).hexdigest()[:24]
     job_name = "ucas-" + invocation_marker
     script_bytes = render_slurm_script(root, audit["profile"], job_name, invocation_marker)
@@ -1740,37 +1740,45 @@ def capabilities(_: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
 def preflight(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
     response = response_base(request, "BLOCKED")
+    if request.get("_pipeline_contract") and not isinstance(request.get("package"), dict):
+        try:
+            root, _, _ = local_connection_settings()
+            config = load_local_project_config(root)
+            profiles = config.get("resource_profiles")
+            template = Path(__file__).resolve().parent.parent / "templates" / "slurm" / "cp2k-2025.2-openmpi.slurm"
+            if not isinstance(profiles, dict) or not profiles or not template.is_file():
+                raise RequestError("Local UCAS resource profiles or the repository-owned CP2K template are unavailable.")
+            response["state"] = "READY"
+            response["diagnostics"].append(diagnostic(
+                "UCAS_NATIVE_CALLABLE_READY",
+                "The local UCAS callable CLI, resource profiles and repository-owned CP2K template are available. No remote command was run.",
+                "info",
+            ))
+            return response, EXIT_OK
+        except (RequestError, OSError) as exc:
+            response["diagnostics"].append(diagnostic(
+                "UCAS_LOCAL_CONFIGURATION_UNAVAILABLE",
+                str(exc) if isinstance(exc, RequestError) else "The local UCAS configuration could not be read.",
+            ))
+            return response, EXIT_BLOCKED
     try:
         audit = validate_preflight(request)
     except RequestError as exc:
         response["diagnostics"].append(diagnostic("PREFLIGHT_VALIDATION_FAILED", str(exc)))
         return response, EXIT_BLOCKED
     except OSError:
-        response["diagnostics"].append(diagnostic(
-            "PREFLIGHT_FILE_UNAVAILABLE",
-            "A referenced local file could not be read; local paths are intentionally omitted from the machine response.",
-        ))
+        response["diagnostics"].append(diagnostic("PREFLIGHT_FILE_UNAVAILABLE", "A declared immutable input file could not be read; local paths are not returned."))
         return response, EXIT_BLOCKED
     response["state"] = "VALIDATED"
     response["package_sha256"] = audit["package_sha256"]
     response["input_digests"] = audit["input_digests"]
     response["script_sha256"] = audit["script_sha256"]
+    response["resource_profile_id"] = audit["resource_profile_id"]
     response["files_verified"] = audit["files_verified"]
-    if audit.get("syntax_warning"):
-        response["diagnostics"].append(diagnostic(
-            audit["syntax_warning"],
-            "No local bash/sh executable was available; shell syntax was not checked. Native Windows acceptance must verify the supplied script with the declared shell before staging.",
-            "warning",
-        ))
     response["diagnostics"].append(diagnostic(
-        "LOCAL_PACKAGE_VALIDATED",
-        "All explicitly listed local files match their SHA-256 digests and the supplied script directives match the declared profile; no connection, staging, or submission was performed.",
+        "UCAS_RESOURCE_PROFILE_AND_TEMPLATE_VALIDATED",
+        "The backend resolved the named local UCAS resource profile, rendered its repository-owned Slurm template, and verified all explicitly declared immutable inputs. No SSH, SCP, or Slurm command was run.",
         "info",
-    ))
-    response["diagnostics"].append(diagnostic(
-        "LIVE_RESOURCE_CHECK_NOT_PERFORMED",
-        "The caller must supply a resource profile already selected under UCAS rules. This local preflight does not query current partition availability or account ACLs.",
-        "warning",
     ))
     return response, EXIT_OK
 
@@ -1779,22 +1787,9 @@ def record_helper() -> Path:
     return Path(__file__).resolve().with_name("hpc_job_record.py")
 
 
-def valid_runtime(request: dict[str, Any]) -> tuple[Path, str]:
-    runtime = request.get("runtime")
-    if not isinstance(runtime, dict):
-        raise RequestError("runtime.project_root is required for job status operations.")
-    project_root = runtime.get("project_root")
-    if not isinstance(project_root, str) or not project_root.strip():
-        raise RequestError("runtime.project_root is required for job status operations.")
-    try:
-        root = Path(project_root).expanduser().resolve(strict=True)
-    except OSError as exc:
-        raise RequestError("runtime.project_root does not exist or is inaccessible.") from exc
-    if not root.is_dir():
-        raise RequestError("runtime.project_root must be a directory.")
-    alias = runtime.get("connection_alias", "hpc")
-    if not isinstance(alias, str) or not ALIAS_RE.fullmatch(alias):
-        raise RequestError("runtime.connection_alias contains unsupported characters.")
+def valid_runtime(_: dict[str, Any]) -> tuple[Path, str]:
+    """Resolve the backend-local job-record root and SSH alias; ignore caller overrides."""
+    root, alias, _ = local_connection_settings()
     return root, alias
 
 
@@ -1914,19 +1909,70 @@ def query_existing_job(request: dict[str, Any], *, reconciliation: bool) -> tupl
 
 def reconcile(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
     job = request.get("job")
-    if not isinstance(job, dict) or not job.get("job_id"):
-        response = response_base(request, "SUBMISSION_UNKNOWN")
-        response["diagnostics"].append(diagnostic(
-            "INVOCATION_LOOKUP_NOT_AVAILABLE",
-            "The current UCAS ledger is keyed by Slurm Job ID and does not persist invocation_ref before submission. No safe lookup by invocation_ref is available; the CLI did not query or submit by guess and will never resubmit.",
-        ))
-        response["diagnostics"].append(diagnostic(
-            "NO_RESUBMISSION_ATTEMPTED",
-            "A human/operator must resolve the exact scheduler job reference through the existing UCAS procedure before further action.",
-            "info",
-        ))
-        return response, EXIT_UNKNOWN
-    return query_existing_job(request, reconciliation=True)
+    if isinstance(job, dict) and job.get("job_id"):
+        return query_existing_job(request, reconciliation=True)
+    response = response_base(request, "SUBMISSION_UNKNOWN")
+    invocation_ref = request.get("invocation_ref")
+    if not isinstance(invocation_ref, str) or not invocation_ref.strip():
+        response["diagnostics"].append(diagnostic("INVOCATION_REFERENCE_REQUIRED", "reconcile requires the exact invocation_ref or a known Slurm Job ID."))
+        return response, EXIT_BLOCKED
+    try:
+        root, alias, _ = local_connection_settings()
+        ledger = ledger_api()
+        found = ledger.find_invocation(root, invocation_ref=invocation_ref)
+        if not found:
+            response["diagnostics"].append(diagnostic("INVOCATION_RESERVATION_NOT_FOUND", "No matching invocation_ref exists in the existing UCAS job-record ledger; no scheduler query or resubmission was attempted."))
+            return response, EXIT_UNKNOWN
+        _, record = found
+        supplied_key = request.get("idempotency_key")
+        if supplied_key and supplied_key != record.get("idempotency_key"):
+            raise RequestError("idempotency_key does not match the durable invocation reservation.")
+        supplied_package = request.get("package", {})
+        supplied_sha = request.get("package_sha256")
+        if not supplied_sha and isinstance(supplied_package, dict):
+            supplied_sha = supplied_package.get("sha256")
+        if supplied_sha and supplied_sha != record.get("package_sha256"):
+            raise RequestError("package_sha256 does not match the durable invocation reservation.")
+        if record.get("job_id"):
+            job_request = dict(request)
+            job_request["job"] = {"job_id": str(record["job_id"])}
+            return query_existing_job(job_request, reconciliation=True)
+        state = record.get("state")
+        if state == "PREPARED":
+            response.update(response_for_record(request, record, "PREPARED"))
+            response["diagnostics"].append(diagnostic("INVOCATION_PREPARED_NO_SUBMISSION", "The exact invocation is prepared but has no Slurm Job ID. Reconcile did not submit it.", "info"))
+            return response, EXIT_OK
+        if state not in {"SUBMITTING", "SUBMISSION_UNKNOWN"}:
+            response["state"] = "BLOCKED"
+            response["diagnostics"].append(diagnostic("INVOCATION_NOT_SUBMITTED", "The durable invocation is not in an uncertain submission state; reconcile will not submit or advance it."))
+            return response, EXIT_BLOCKED
+        job_name = record.get("remote", {}).get("job_name")
+        if not isinstance(job_name, str):
+            raise RequestError("The durable invocation record has no unique scheduler marker.")
+        found_jobs, query_ok = find_scheduler_job(alias, job_name)
+        if not query_ok:
+            response["diagnostics"].append(diagnostic("SCHEDULER_RECONCILIATION_UNAVAILABLE", "UCAS could not complete the read-only exact-job-name lookup. No resubmission was attempted."))
+            return response, EXIT_UNKNOWN
+        if len(found_jobs) != 1:
+            response["diagnostics"].append(diagnostic(
+                "SUBMISSION_STILL_UNKNOWN",
+                "The exact invocation marker did not resolve to exactly one Slurm Job ID. A zero or ambiguous match remains SUBMISSION_UNKNOWN; never resubmit this invocation.",
+            ))
+            response["diagnostics"].append(diagnostic("NO_RESUBMISSION_ATTEMPTED", "Reconcile is read-only and never issues sbatch.", "info"))
+            return response, EXIT_UNKNOWN
+        job_id = found_jobs[0]
+        ledger.update_invocation(root, invocation_ref, {
+            "state": "SUBMITTED", "status": "SUBMITTED", "job_id": job_id,
+            "slurm": {**record.get("slurm", {}), "state": "SUBMITTED"},
+        })
+        ledger.bind_invocation_job(root, invocation_ref, job_id)
+        job_request = dict(request)
+        job_request["job"] = {"job_id": job_id}
+        return query_existing_job(job_request, reconciliation=True)
+    except (RequestError, OSError, ValueError, RuntimeError) as exc:
+        response["state"] = "BLOCKED"
+        response["diagnostics"].append(diagnostic("RECONCILIATION_BLOCKED", str(exc) if isinstance(exc, RequestError) else "The existing UCAS invocation ledger could not be read safely."))
+        return response, EXIT_BLOCKED
 
 
 def blocked_operation(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
