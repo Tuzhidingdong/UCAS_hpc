@@ -158,3 +158,8 @@ From a PowerShell clone of this branch:
     python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py --request .\tests\fixtures\ucas-capabilities.request.json
 
 Copy the example profile to local hpc-project.json and review paths, resources and requested output-role mappings before preflight/prepare. For a Pipeline integration smoke call use the generic argv form <cli> capabilities --request <private-json>. Tests use synthetic local files and mock every SSH/SCP/Slurm boundary. CI must never contact UCAS, stage files, submit a job or run a scientific calculation. Live Windows acceptance is separate and requires the owner's configured alias plus explicit owner direction.
+
+
+## Multi-engine input validation
+
+The shared Pipeline envelope carries root-level `engine_name` (`cp2k`, `orca`, or `lammps`) and the immutable package's `calculation_operation`; missing, unknown, or inconsistent engine identities fail before transport. CP2K retains the existing `cp2k.psmp --check` path. ORCA validates deck geometry/dependencies and probes its configured module, executable identity, and OpenMPI. LAMMPS validation is tied to `lammps/22Jul2025` and `lmp_mpi`: the backend probes `lmp_mpi -h`, parses Installed packages, infers requirements from the immutable deck, and accepts a requirement only when it is both probed and on the explicit allowlist `MANYBODY`, `REAXFF`, `MOLECULE`, `KSPACE`, `EXTRA-PAIR`, `ML-IAP`. `ML-MACE` and any package outside the allowlist or missing from the probe are rejected. Missing/empty package-probe evidence is a hard failure. Validation uses a disposable `run 0` deck; the source input is unchanged and no job is submitted.

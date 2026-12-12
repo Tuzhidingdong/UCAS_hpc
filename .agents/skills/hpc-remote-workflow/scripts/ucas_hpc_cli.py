@@ -24,6 +24,12 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from ucas_multi_engine import (
+    MultiEngineValidationError, preflight_engine, resolve_engine_module,
+    validate_engine_name, validate_input_engine,
+)
+
 CONTRACT_VERSION = "1.0"
 BACKEND_ID = "ucas_hpc"
 CLI_VERSION = "1.1.0"
@@ -145,6 +151,15 @@ def _pipeline_file_reference(row: dict[str, Any], *, default_role: str, dependen
     }
 
 
+def _pipeline_package_sha(request: dict[str, Any]) -> Any:
+    package = request.get("package")
+    nested_digest = package.get("package_sha256") if isinstance(package, dict) else None
+    envelope_digest = request.get("package_sha256")
+    if nested_digest is not None and envelope_digest is not None and nested_digest != envelope_digest:
+        raise RequestError("envelope package_sha256 differs from package.package_sha256")
+    return nested_digest or envelope_digest
+
+
 def normalize_pipeline_request(raw: dict[str, Any], cli_operation: str | None = None) -> dict[str, Any]:
     """Adapt the shared Pipeline process envelope to the UCAS-owned v1 lifecycle."""
     if raw.get("contract_id") != "pipeline-hpc-call" or raw.get("contract_version") != "1.0.0":
@@ -155,6 +170,15 @@ def normalize_pipeline_request(raw: dict[str, Any], cli_operation: str | None = 
     if cli_operation and operation and cli_operation != operation:
         raise RequestError("The CLI operation argument does not match the operation in the request.")
     operation = cli_operation or operation
+    raw_package = raw.get("package")
+    calculation_operation = raw_package.get("calculation_operation") if isinstance(raw_package, dict) else None
+    try:
+        engine_name = validate_engine_name(
+            raw.get("engine_name"), calculation_operation,
+            required=(operation == "validate_input" or isinstance(raw_package, dict)),
+        )
+    except MultiEngineValidationError as exc:
+        raise RequestError(str(exc)) from exc
     allowed = {"capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"}
     if operation not in allowed:
         raise RequestError("Pipeline native callable operation is missing or unsupported.")
@@ -177,10 +201,12 @@ def normalize_pipeline_request(raw: dict[str, Any], cli_operation: str | None = 
         "_pipeline_contract": True,
         "_pipeline_original": raw,
     }
+    if engine_name:
+        request["engine_name"] = engine_name
     package = raw.get("package")
     if isinstance(package, dict):
         calculated = pipeline_package_digest(package)
-        supplied = raw.get("package_sha256") or package.get("package_sha256")
+        supplied = _pipeline_package_sha(raw)
         if supplied is not None and supplied != calculated:
             raise RequestError("Pipeline package_sha256 differs from the canonical immutable package identity.")
         package_id = str(package.get("package_id") or ("pkg-" + calculated[:24]))
@@ -273,6 +299,7 @@ def pipeline_response(raw_request: dict[str, Any], response: dict[str, Any]) -> 
         "contract_version": "1.0.0",
         "backend_id": "ucas",
         "operation": raw_request.get("operation"),
+        "engine_name": raw_request.get("engine_name").strip().casefold() if isinstance(raw_request.get("engine_name"), str) else None,
         "invocation_id": raw_request.get("invocation_id"),
         "state": response.get("state", "BLOCKED"),
         "backend_interface_version": response.get("interface_version", CLI_VERSION),
@@ -289,6 +316,8 @@ def pipeline_response(raw_request: dict[str, Any], response: dict[str, Any]) -> 
         result["capabilities"] = response["capabilities"]
     if response.get("validation"):
         result["validation"] = response["validation"]
+    if response.get("preflight"):
+        result["preflight"] = response["preflight"]
     if response.get("authorization"):
         result["authorization"] = response["authorization"]
     result["scheduler_state"] = (
@@ -312,6 +341,7 @@ def pipeline_error_response(raw_request: dict[str, Any], message: str) -> dict[s
         "contract_version": "1.0.0",
         "backend_id": "ucas",
         "operation": raw_request.get("operation"),
+        "engine_name": raw_request.get("engine_name").strip().casefold() if isinstance(raw_request.get("engine_name"), str) else None,
         "invocation_id": raw_request.get("invocation_id"),
         "state": "BLOCKED",
         "backend_interface_version": CLI_VERSION,
@@ -332,6 +362,7 @@ def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
         "interface_version": CLI_VERSION,
         "workflow_revision": workflow_revision(),
         "operation": request.get("operation", "unknown"),
+        "engine_name": request.get("engine_name").strip().casefold() if isinstance(request.get("engine_name"), str) else None,
         "invocation_ref": request.get("invocation_ref"),
         "idempotency_key": request.get("idempotency_key"),
         "pipeline": ({
@@ -355,6 +386,22 @@ def response_base(request: dict[str, Any], state: str) -> dict[str, Any]:
 def validate_request_envelope(request: dict[str, Any]) -> None:
     if not isinstance(request, dict):
         raise RequestError("The request root must be a JSON object.")
+    if request.get("contract_id") == "pipeline-hpc-call":
+        if request.get("contract_version") != "1.0.0" or request.get("backend_id") != "ucas":
+            raise RequestError("Unsupported Pipeline native callable contract identifier/version/backend.")
+        operation = request.get("operation")
+        if operation not in {"capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"}:
+            raise RequestError("Pipeline native callable operation is missing or unsupported.")
+        package = request.get("package")
+        calculation_operation = package.get("calculation_operation") if isinstance(package, dict) else None
+        try:
+            validate_engine_name(
+                request.get("engine_name"), calculation_operation,
+                required=(operation == "validate_input" or isinstance(package, dict)),
+            )
+        except MultiEngineValidationError as exc:
+            raise RequestError(str(exc)) from exc
+        return
     if request.get("contract_version") != CONTRACT_VERSION:
         raise RequestError(f"contract_version must be {CONTRACT_VERSION!r}.")
     if request.get("backend_id") != BACKEND_ID:
@@ -362,6 +409,12 @@ def validate_request_envelope(request: dict[str, Any]) -> None:
     operation = request.get("operation")
     if operation not in {"capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"}:
         raise RequestError("operation is missing or unsupported by contract version 1.0.")
+    if request.get("engine_name") is not None:
+        calculation = request.get("calculation") if isinstance(request.get("calculation"), dict) else {}
+        try:
+            validate_engine_name(request.get("engine_name"), calculation.get("operation"), required=True)
+        except MultiEngineValidationError as exc:
+            raise RequestError(str(exc)) from exc
 
 
 def validate_file_entry(row: Any, label: str) -> tuple[dict[str, str], Path]:
@@ -1226,7 +1279,87 @@ def validate_preflight(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def pipeline_engine_preflight(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    engine = request.get("engine_name")
+    package = request.get("_pipeline_package")
+    try:
+        if engine not in {"orca", "lammps"} or not isinstance(package, dict):
+            raise RequestError("Engine-specific preflight requires a supported engine_name and immutable package.")
+        root, alias, _ = local_connection_settings()
+        module_name = resolve_engine_module(root, engine)
+        audit = preflight_engine(engine, package, request.get("package_sha256"), module_name, alias, run_ssh)
+        response["state"] = "READY"
+        response["package_sha256"] = audit["package_sha256"]
+        response["preflight"] = audit
+        response["diagnostics"].append(diagnostic(
+            "ENGINE_PREFLIGHT_PASSED",
+            f"UCAS {engine} module/executable identity and immutable input package checks passed; no files were staged and no job was submitted.",
+            "info",
+        ))
+        return response, EXIT_OK
+    except (RequestError, MultiEngineValidationError) as exc:
+        response["diagnostics"].append(diagnostic("ENGINE_PREFLIGHT_FAILED", str(exc)))
+        return response, EXIT_BLOCKED
+    except (OSError, subprocess.TimeoutExpired):
+        response["diagnostics"].append(diagnostic(
+            "ENGINE_PREFLIGHT_TRANSPORT_FAILED",
+            "UCAS engine package/module capability probing did not complete; refusing to assume support.",
+        ))
+        return response, EXIT_BLOCKED
+
+
+def pipeline_engine_validate_input(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    response = response_base(request, "BLOCKED")
+    engine = request.get("engine_name")
+    package = request.get("_pipeline_package")
+    try:
+        if engine not in {"orca", "lammps"} or not isinstance(package, dict):
+            raise RequestError("Engine-specific validate_input requires a supported engine_name and immutable package.")
+        root, alias, _ = local_connection_settings()
+        module_name = resolve_engine_module(root, engine)
+        validation = validate_input_engine(
+            engine, package, request.get("package_sha256"),
+            module_name, alias, run_ssh, subprocess.run,
+        )
+        response["state"] = "VALIDATED"
+        response["package_sha256"] = validation["package_sha256"]
+        response["validation"] = validation
+        response["input_digests"] = validation.get("input_digests", [])
+        response["diagnostics"].append(diagnostic(
+            f"{engine.upper()}_INPUT_VALIDATED",
+            f"UCAS {engine} input validation passed after remote digest verification and confirmed temporary-workspace cleanup; no Slurm job was created.",
+            "info",
+        ))
+        return response, EXIT_OK
+    except (RequestError, MultiEngineValidationError) as exc:
+        message = str(exc)
+        code = message.split(":", 1)[0] if ":" in message else "ENGINE_INPUT_INVALID"
+        response["diagnostics"].append(diagnostic(code, message))
+        return response, EXIT_BLOCKED
+    except (OSError, subprocess.TimeoutExpired):
+        response["diagnostics"].append(diagnostic(
+            "UCAS_ENGINE_VALIDATION_TRANSPORT_FAILED",
+            "UCAS engine validation could not complete; no scheduler submission was attempted.",
+        ))
+        return response, EXIT_BLOCKED
+
+
+def pipeline_validate_input(raw_request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """Compatibility entry point for callers that pass the shared Pipeline envelope directly."""
+    request = normalize_pipeline_request(raw_request)
+    if request.get("engine_name") == "cp2k":
+        # CP2K continues to delegate to the established cp2k.psmp --check path.
+        response, code = validate_input(request)
+        package = request.get("package") if isinstance(request.get("package"), dict) else {}
+        response["package_sha256"] = package.get("sha256")
+        return response, code
+    return pipeline_engine_validate_input(request)
+
+
 def preflight(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    if request.get("_pipeline_contract") and request.get("engine_name") in {"orca", "lammps"}:
+        return pipeline_engine_preflight(request)
     response = response_base(request, "BLOCKED")
     if request.get("_pipeline_contract") and not isinstance(request.get("package"), dict):
         try:
@@ -1728,6 +1861,13 @@ def capabilities(_: dict[str, Any]) -> tuple[dict[str, Any], int]:
     response["capabilities"] = {
         "capabilities": {"supported": True, "side_effects": "none"},
         "supported_operations": ["capabilities", "preflight", "validate_input", "prepare", "submit", "status", "reconcile", "collect"],
+        "engine_names": ["cp2k", "orca", "lammps"],
+        "lammps_package_capabilities": {
+            "probe": "lmp_mpi -h Installed packages",
+            "supported": ["MANYBODY", "REAXFF", "MOLECULE", "KSPACE", "EXTRA-PAIR", "ML-IAP"],
+            "explicitly_unsupported": ["ML-MACE"],
+            "unknown_packages": "fail_closed"
+        },
         "preflight": {"supported": True, "side_effects": "local_read_only", "requires_backend_profile_id": True, "renders_backend_slurm_template": True},
         "validate_input": {"supported": True, "side_effects": "temporary_ucas_staging_then_cleanup", "scope": "cp2k_operations", "validates": ["CP2K --version", "executable path and SHA-256", "remote input SHA-256", "CP2K --check"], "never_submits": True},
         "prepare": {"supported": True, "side_effects": "remote_explicit_file_staging", "renders_slurm_script": True, "requires_resource_profile_id": True, "never_submits": True},
@@ -1986,13 +2126,26 @@ def blocked_operation(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
 
 
 def execute(request: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    # Preserve the contract identity across normalization. main() may pass an
+    # already-normalized Pipeline request, while direct callers may pass the
+    # original envelope; both forms must take the same engine-specific route.
+    pipeline_contract = (
+        request.get("contract_id") == "pipeline-hpc-call"
+        or request.get("_pipeline_contract") is True
+    )
+    if request.get("contract_id") == "pipeline-hpc-call":
+        request = normalize_pipeline_request(request)
     validate_request_envelope(request)
     operation = request["operation"]
     if operation == "capabilities":
         return capabilities(request)
     if operation == "preflight":
+        if pipeline_contract and request.get("engine_name") in {"orca", "lammps"}:
+            return pipeline_engine_preflight(request)
         return preflight(request)
     if operation == "validate_input":
+        if request.get("_pipeline_contract") and request.get("engine_name") in {"orca", "lammps"}:
+            return pipeline_engine_validate_input(request)
         return validate_input(request)
     if operation == "prepare":
         return prepare(request)

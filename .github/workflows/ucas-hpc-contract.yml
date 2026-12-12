@@ -16,8 +16,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Compile callable interface
-        run: python -m py_compile .agents/skills/hpc-remote-workflow/scripts/ucas_hpc_cli.py
+      - name: Compile callable interface and multi-engine helpers
+        run: >-
+          python -m py_compile
+          .agents/skills/hpc-remote-workflow/scripts/ucas_hpc_cli.py
+          .agents/skills/hpc-remote-workflow/scripts/ucas_multi_engine.py
       - name: Run existing and contract unit tests
         run: python -m unittest discover -s tests/unit -v
       - name: Verify capabilities response is JSON
