@@ -501,6 +501,43 @@ class UcasCallableContractTests(unittest.TestCase):
         }
         self.assertEqual(cli.map_record_state(record), "FAILED")
 
+    def test_status_uses_backend_local_connection_not_pipeline_runtime_fields(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            ledger = root / ".agents/skills/hpc-remote-workflow/.hpc/job-records"
+            ledger.mkdir(parents=True)
+            record_path = ledger / "778.json"
+            record_path.write_text(json.dumps({
+                "schema_version": 1, "job_id": "778", "status": "RUNNING",
+                "slurm": {"state": "RUNNING", "elapsed": "00:00:02", "exit_code": None},
+                "application": {"normal_termination": None},
+            }), encoding="utf-8")
+            request = {
+                "contract_version": "1.0", "backend_id": "ucas_hpc", "operation": "status",
+                "job": {"job_id": "778"},
+                "runtime": {"project_root": "/untrusted", "connection_alias": "hpc;rm -rf /"},
+            }
+            commands = []
+
+            def fake_run(command, **kwargs):
+                commands.append(command)
+                if "sync" in command:
+                    return CompletedProcess(command, 0, "status=RUNNING\\n", "")
+                if "show" in command:
+                    return CompletedProcess(command, 0, record_path.read_text(encoding="utf-8"), "")
+                self.fail(f"Unexpected helper invocation: {command}")
+
+            with patch.object(cli, "local_connection_settings", return_value=(root, "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli.subprocess, "run", side_effect=fake_run):
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "RUNNING")
+            self.assertEqual(len(commands), 2)
+            self.assertIn("--connection-alias", commands[0])
+            self.assertIn("hpc", commands[0])
+            self.assertNotIn("--connection-alias", commands[1])
+            self.assertFalse(any("untrusted" in str(command) or "rm -rf" in str(command) for command in commands))
+
     def test_response_does_not_echo_machine_local_paths(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
