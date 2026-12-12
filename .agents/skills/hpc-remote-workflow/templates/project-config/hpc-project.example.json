@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "connection_alias": "hpc",
+  "slurm": {
+    "account": "replace-with-your-slurm-account",
+    "default_partition": "node",
+    "default_qos_observed": "normal"
+  },
+  "storage": {
+    "remote_project_root": "/hpcdata/home/<slurm-account>/<login-user>/projects",
+    "create_remote_directories_only_on_explicit_project_setup": true
+  },
+  "project": {
+    "slug": "replace-with-short-project-slug",
+    "remote_directory": "/hpcdata/home/<slurm-account>/<login-user>/projects/replace-with-short-project-slug",
+    "default_policy": "local-workspace-is-authoritative"
+  },
+  "transfer": {
+    "method": "scp",
+    "verify_sha256": true,
+    "recursive_upload_by_default": false,
+    "recursive_download_by_default": false,
+    "result_destination": "primary_input_parent",
+    "create_local_result_directory": false,
+    "on_local_filename_conflict": "skip_if_identical_else_jobid_suffix"
+  },
+  "software": {
+    "preferred_modules": {
+      "cp2k": "cp2k/2025.2-openmpi"
+    },
+    "never_assume_gpu_support": true
+  },
+  "resource_profiles": {
+    "cp2k-2025.2-openmpi-template-default": {
+      "software": "cp2k",
+      "template": "cp2k-2025.2-openmpi.slurm",
+      "module": "cp2k/2025.2-openmpi",
+      "partition": "node",
+      "nodes": 1,
+      "ntasks": 48,
+      "cpus_per_task": 1,
+      "memory": "120G",
+      "walltime": "24:00:00",
+      "account": "replace-with-your-slurm-account",
+      "profile_note": "Repository template baseline only. Review workload sizing and current partition/account availability before authorizing a calculation.",
+      "output_files": {
+        "cp2k_output": {
+          "relative_path": "cp2k.out",
+          "format_id": "cp2k-output"
+        },
+        "slurm_stdout": {
+          "relative_path": "slurm-%j.out",
+          "format_id": "text"
+        },
+        "slurm_stderr": {
+          "relative_path": "slurm-%j.err",
+          "format_id": "text"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+; Minimal 20-step MD smoke test; this is not a physical production setup.
+integrator              = md
+dt                      = 0.001
+nsteps                  = 20
+nstlist                 = 10
+cutoff-scheme           = Verlet
+rlist                   = 0.8
+coulombtype             = Cut-off
+rcoulomb                = 0.8
+rvdw                    = 0.8
+pbc                     = xyz
+tcoupl                  = no
+pcoupl                  = no
+constraints             = none
+gen_vel                 = yes
+gen_temp                = 10
+gen_seed                = 20261110
+nstenergy               = 1
+nstlog                  = 1
+nstxout-compressed      = 1

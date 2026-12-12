@@ -1,0 +1,5 @@
+{
+  "contract_version": "1.0",
+  "backend_id": "ucas_hpc",
+  "operation": "capabilities"
+}

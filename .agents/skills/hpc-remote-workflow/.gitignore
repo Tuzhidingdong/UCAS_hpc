@@ -1,0 +1,2 @@
+# Local HPC job metadata. Do not commit absolute paths, job records, or runtime notes.
+.hpc/

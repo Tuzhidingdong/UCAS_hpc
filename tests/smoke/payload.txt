@@ -1,0 +1,2 @@
+UCAS HPC remote workflow smoke-test payload.
+This file is intentionally tiny and contains no research data or credentials.

@@ -1,0 +1,5 @@
+Two-atom argon Lennard-Jones smoke system
+    2
+    1ARG     Ar    1   0.500   0.500   0.500
+    2ARG     Ar    2   0.900   0.500   0.500
+   2.00000   2.00000   2.00000

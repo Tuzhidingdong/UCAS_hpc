@@ -1,0 +1,11 @@
+# Keep Linux-executed scripts in Unix format even on Windows checkouts.
+*.sh      text eol=lf
+*.bash    text eol=lf
+*.slurm   text eol=lf
+*.sbatch  text eol=lf
+
+# Normalize repository text files.
+*.py      text
+*.ps1     text
+*.md      text
+*.json    text
