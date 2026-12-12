@@ -2,7 +2,7 @@
   "schema_version": 1,
   "connection_alias": "hpc",
   "slurm": {
-    "account": "research",
+    "account": "replace-with-your-slurm-account",
     "default_partition": "node",
     "default_qos_observed": "normal"
   },
@@ -41,7 +41,7 @@
       "cpus_per_task": 1,
       "memory": "120G",
       "walltime": "24:00:00",
-      "account": "research",
+      "account": "replace-with-your-slurm-account",
       "profile_note": "Repository template baseline only. Review workload sizing and current partition/account availability before authorizing a calculation.",
       "output_files": {
         "cp2k_output": {
