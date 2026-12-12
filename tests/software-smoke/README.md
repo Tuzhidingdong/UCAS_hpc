@@ -39,7 +39,7 @@ When the user asks to run or revalidate this suite, batch eligible tests in one 
 2. Treat manifest.tsv final_status as the current source of truth. PASS is terminal for routine use; do not repeat a passing case. BLOCKED remains unsubmitted until its missing input or authorization is available.
 3. Run the read-only software_module_inventory.sh only when modules or environment paths may have changed. It loads each module in an isolated shell and does not submit jobs.
 4. Submit only cases marked NOT_RUN or READY whose module, executable, required inputs, and license checks pass. The 2026-11-10 first batch already passed LAMMPS, ORCA, GROMACS, R, Gaussian and QE; those are not routine reruns. Regress only a case affected by a relevant software/input/script change or explicit user request.
-5. Keep each test in a unique remote directory, use account research and a currently valid CPU partition, and keep resource requests small. Never run calculations on the login node.
+5. Keep each test in a unique remote directory, use the Slurm account configured for the current user and a currently valid CPU partition, and keep resource requests small. Never run calculations on the login node.
 6. Stage only the required files. Normalize staged Slurm scripts to UTF-8/LF, verify SHA-256 on both ends, and never overwrite an existing remote directory.
 7. Submit independent eligible jobs so a single application failure does not block others. Record each returned Job ID.
 8. Synchronize scheduler facts, inspect the application-specific normal-termination marker, and verify expected outputs. Slurm COMPLETED alone is not an application PASS.
