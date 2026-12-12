@@ -267,6 +267,18 @@
         },
         "authorization": {
           "type": "object"
+        },
+        "engine_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "cp2k",
+            "orca",
+            "lammps",
+            null
+          ]
         }
       },
       "additionalProperties": true
@@ -372,6 +384,23 @@
         },
         "application_exit_code": {
           "type": "integer"
+        },
+        "engine_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "cp2k",
+            "orca",
+            "lammps",
+            null
+          ]
+        },
+        "preflight": {
+          "type": "object",
+          "description": "Engine-specific preflight evidence, including the detected LAMMPS build package set.",
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

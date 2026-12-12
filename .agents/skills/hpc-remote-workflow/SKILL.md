@@ -21,7 +21,7 @@ Read the relevant reference before acting:
 
 ## Verified connection
 
-The local OpenSSH alias is `hpc`. Keep the login hostname, network address, SSH port, username, jump-host alias, and private key only in the workstation's local OpenSSH configuration. Never read, copy, print, upload, or commit private key material.
+The local OpenSSH alias is `hpc`. Keep the login hostname, port, username, jump-host alias, and private key only in the workstation's local SSH configuration. Never read, copy, print, upload, or commit private key material.
 
 Before a remote operation, use a small read-only check when the connection state is uncertain:
 
@@ -40,13 +40,18 @@ The CLI accepts both the UCAS-native v1 request and Pipeline's shared pipeline-h
 
 - Pipeline sends immutable input/dependency descriptors, calculation_operation, resource_profile ID and requested output roles. It never sends Slurm directives, a script, SSH alias or remote paths.
 - preflight resolves local hpc-project.json and renders the repository-owned CP2K Slurm template without remote side effects.
-- validate_input stages only explicitly named CP2K inputs into a unique owner-marked temporary workspace, verifies remote hashes, captures --version and executable SHA-256, runs cp2k.psmp --check and cleans only its own temporary workspace. No job record or sbatch.
+- CP2K validate_input stages only explicitly named inputs into a unique owner-marked temporary workspace, verifies remote hashes, captures version/executable SHA-256, runs cp2k.psmp --check and cleans only its own workspace. ORCA validates .inp geometry/dependencies and OpenMPI runtime. LAMMPS verifies in.lammps, structure.data and potential sidecar hashes, probes lmp_mpi -h for Installed packages, then runs only a disposable run 0 deck.
 - prepare stages only declared files plus the backend-rendered Slurm script and persists invocation/idempotency reservation in the existing .hpc/job-records ledger.
 - submit requires a one-time owner credential. Issue it separately in an interactive terminal using ucas_hpc_cli.py --request submit-request.json --authorize; inspect the exact package digest and calculation operation, then type the phrase shown. The credential expires after ten minutes, is accepted once and is stored only as a SHA-256 digest in the local job record. A JSON APPROVED flag is not sufficient.
 - A disconnected/ambiguous submit response becomes SUBMISSION_UNKNOWN. Reconcile the same invocation_ref against the unique backend-generated Slurm job name. Never resubmit the uncertain invocation.
 - collect retrieves only selected output roles declared by the immutable package and mapped by the UCAS resource profile. It returns SHA-256 plus local_path and file:// URI.
 
 All lifecycle records use the existing hpc_job_record.py directory/schema. Do not create a parallel ledger. BLOCKED and SUBMISSION_UNKNOWN are terminal safety signals for the caller; do not bypass them with SSH/SCP/Slurm calls or a second invocation under the same idempotency key. Keep hpc-project.json and authorization credentials private.
+
+
+### Multi-engine package boundary
+
+Pipeline engine-specific calls must include a root-level `engine_name` matching `package.calculation_operation`. ORCA and LAMMPS use the repository-owned multi-engine helper while CP2K remains on the established `cp2k.psmp --check` route. For `lammps/22Jul2025`, only `lmp_mpi` is accepted and its `-h` output must explicitly report Installed packages. The backend permits only the probed subset of `MANYBODY`, `REAXFF`, `MOLECULE`, `KSPACE`, `EXTRA-PAIR`, and `ML-IAP`; `ML-MACE`, unknown packages, and packages absent from the probe fail closed. Missing probe evidence is not interpreted as support.
 
 ## Task routing
 

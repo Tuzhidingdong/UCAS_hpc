@@ -140,3 +140,8 @@ Supported operations are capabilities, preflight, validate_input, prepare, submi
 For Pipeline, configure the generic pipeline_hpc_callable_v1 protocol and an argv array pointing to this CLI. Pipeline's older specialized ucas_hpc_cli_v1 consumer adapter still limits calls to capabilities/status/reconcile; use the generic process protocol until that consumer-side hard gate is revised. Keep the real hpc-project.json and authorization credential private.
 
 See docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md and the request/response schemas for exact digests, output-role mappings, owner authorization and Windows acceptance commands.
+
+
+### ORCA and LAMMPS validation
+
+The callable interface adds ORCA and LAMMPS engine-specific preflight and validation without replacing existing CP2K validation or the UCAS job lifecycle. LAMMPS capabilities are probed from `lmp_mpi -h`; only the detected subset of `MANYBODY`, `REAXFF`, `MOLECULE`, `KSPACE`, `EXTRA-PAIR`, and `ML-IAP` is accepted. `ML-MACE`, unknown packages and unprobed packages fail closed.
