@@ -38,7 +38,7 @@ Copy-Item ".\tests\smoke\hello-world.slurm" $LocalTest
 
 ```powershell
 $Stamp = Get-Date -Format "yyyyMMdd-HHmmss"
-$RemoteTest = "/hpcdata/home/research/clwang01/projects/hpc-smoke-$Stamp"
+$RemoteTest = "/hpcdata/home/<slurm-account>/<login-user>/projects/hpc-smoke-$Stamp"
 ssh hpc "mkdir -p '$RemoteTest'"
 if ($LASTEXITCODE -ne 0) { throw "Could not create remote test directory" }
 ```

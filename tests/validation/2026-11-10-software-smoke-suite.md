@@ -2,7 +2,7 @@
 
 **Run date:** 2026-11-10  
 **Cluster:** UCAS HPC  
-**Account:** research (Linux user clwang01)  
+**Account:** configured locally (login identity omitted from shared evidence)  
 **CPU partition:** node  
 **Validation type:** minimal application launch and output verification; not a performance benchmark.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=ucas-hpc-smoke
 #SBATCH --partition=node
-#SBATCH --account=research
+#SBATCH --account=YOUR_SLURM_ACCOUNT
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=1

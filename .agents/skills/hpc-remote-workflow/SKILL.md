@@ -21,7 +21,7 @@ Read the relevant reference before acting:
 
 ## Verified connection
 
-The local OpenSSH alias is `hpc`. It connects as `clwang01` to `172.17.1.6:10022` through `ProxyJump master`. The Windows Ed25519 key is configured locally; never read, copy, print, upload, or commit the private key.
+The local OpenSSH alias is `hpc`. Keep the login hostname, network address, SSH port, username, jump-host alias, and private key only in the workstation's local OpenSSH configuration. Never read, copy, print, upload, or commit private key material.
 
 Before a remote operation, use a small read-only check when the connection state is uncertain:
 
@@ -29,7 +29,7 @@ Before a remote operation, use a small read-only check when the connection state
 ssh hpc "hostname; whoami; pwd"
 ```
 
-Expected account and host: `clwang01@login`. A password prompt or authentication failure is a connection problem; do not repeatedly retry passwords or alter server authentication settings.
+Confirm the expected login identity from the workstation's private SSH configuration. A password prompt or authentication failure is a connection problem; do not repeatedly retry passwords or alter server authentication settings.
 
 
 ## Machine-callable interface
@@ -57,8 +57,8 @@ For requests to inspect queues, job state, storage, software, or logs, run the m
 Examples:
 
 ```powershell
-ssh hpc "squeue -u clwang01"
-ssh hpc "sacct -X -u clwang01 --format=JobID,JobName,Partition,State,Elapsed,AllocCPUS,MaxRSS,ExitCode"
+ssh hpc "squeue -u "$USER""
+ssh hpc "sacct -X -u "$USER" --format=JobID,JobName,Partition,State,Elapsed,AllocCPUS,MaxRSS,ExitCode"
 ssh hpc "tail -n 60 '/absolute/path/to/job.log'"
 ```
 
@@ -81,8 +81,8 @@ If `sbatch` reports DOS/CRLF line endings, stop before retrying: normalize the s
 Typical transfer pattern (replace paths with actual, validated paths):
 
 ```powershell
-ssh hpc "mkdir -p -- '/hpcdata/home/research/clwang01/projects/PROJECT/jobs/JOB'"
-scp -- "E:\\local-project\\cp2k.inp" "hpc:/hpcdata/home/research/clwang01/projects/PROJECT/jobs/JOB/"
+ssh hpc "mkdir -p -- '/hpcdata/home/<slurm-account>/<login-user>/projects/PROJECT/jobs/JOB'"
+scp -- "E:\\local-project\\cp2k.inp" "hpc:/hpcdata/home/<slurm-account>/<login-user>/projects/PROJECT/jobs/JOB/"
 ```
 
 Do not construct shell commands by concatenating untrusted filenames. Quote paths, reject newline-containing paths, and prefer a fixed remote directory plus explicit file list. Do not use recursive transfer unless the user specifically asks for a directory and its contents have been inventoried.
@@ -94,9 +94,9 @@ All substantial calculations must run through Slurm. Never run CP2K, LAMMPS, ORC
 Before submission:
 - Confirm the target input and working directory.
 - Inspect the software module and executable used by the script.
-- Select a partition that exists and is allowed for account `research`.
+- Select a partition that exists and is allowed for the locally configured Slurm account.
 - Match CPU, memory, GPU, and wall-time requests to the input and user request.
-- Use `--account=research`; the observed account association reports QoS `normal`. Do not hard-code a QoS option unless it is explicitly required by the live configuration.
+- Use `--account="$SLURM_ACCOUNT"`; the observed account association reports QoS `normal`. Do not hard-code a QoS option unless it is explicitly required by the live configuration.
 - Generate a job script in the calculation directory and inspect it before submitting.
 - A direct user instruction to submit the specified calculation authorizes submission when the inputs and resource choices are determined. If resource choices materially affect cost, queue time, or feasibility and cannot be inferred safely, ask one focused question or present a concise preview. Do not ask for confirmation repeatedly for routine status checks.
 
@@ -150,15 +150,15 @@ This helper writes UTF-8 without BOM and LF-only line endings. Recalculate SHA-2
 
 ## UCAS HPC environment facts
 
-- Login endpoint: `172.17.1.6:10022`, reached through `hpc`.
-- Linux account: `clwang01`; Slurm account: `research`; observed QoS association: `normal`.
-- Home: `/hpcdata/home/research/clwang01`.
+- Login endpoint, port, username, and jump-host details are account-specific and intentionally kept in the local SSH configuration.
+- Linux username and Slurm allocation account are account-specific; resolve them from local configuration. The observed QoS association was `normal`.
+- Home: `/hpcdata/home/<slurm-account>/<login-user>`.
 - Shared storage: GPFS mounted at `/hpcdata`; a previous cluster-wide report showed 950 TB total and 741 TB available at that time. This is not the user's quota.
 - Slurm: 24.05.6.
 - Partitions: `node` (default), `fat`, `gpu`.
 - Hardware: each normal node is configured as 192 CPU cores and 500000 MB; `fat01` has 224 CPU cores and 4120000 MB; `gpu01` has 128 CPU cores, 1030000 MB, and 8 `gpu:l20` GRES.
 - Live node allocations change. Query `sinfo` / `scontrol` before choosing resources.
-- Account ACLs observed: `node` allows all accounts; `fat` and `gpu` allow `research,reno,test`. The user's Slurm association is `research`.
+- Partition account ACLs are site-specific and may change; query live partition configuration before use.
 
 ## Software environment
 
@@ -212,7 +212,7 @@ When asked to run or revalidate the software smoke suite, use the bundled tests/
 2. Run scripts/software_module_inventory.sh over SSH only if module files or environment paths may have changed. This is a read-only preflight.
 3. Submit only eligible NOT_RUN/READY cases whose module, executable, inputs, and license/access checks all pass. The 2026-11-10 first batch already passed CP2K (Job 172047), LAMMPS (172073), ORCA (172080), GROMACS (172081), R (172076), Gaussian (172077), and QE (172078). Do not resubmit these unless the software build/input changed or the user requests regression.
 4. AMBER requires matching topology/coordinates and force-field provenance; NAMD requires matching PSF/PDB/parameters; VASP requires user-authorized POTCAR and valid access; WRF requires a complete case and meteorological data. Do not submit tests that are known to lack required inputs. GUI modules are not batch jobs.
-5. Use account research and a live-valid CPU partition for CPU examples. Keep each job in a unique remote directory, use the minimal resources in its script, and never run a calculation on the login node.
+5. Use the locally configured Slurm account and a live-valid CPU partition for CPU examples. Keep each job in a unique remote directory, use the minimal resources in its script, and never run a calculation on the login node.
 6. Stage only explicitly required files. Normalize staged Slurm scripts to UTF-8/LF and verify SHA-256 before submission. Do not overwrite existing remote data.
 7. Submit eligible jobs independently. Record every returned Job ID, synchronize scheduler records, and verify both Slurm terminal state and application-specific success markers.
 8. Retrieve only small result files and logs beside the primary local input, using the existing hash/conflict policy.

@@ -3,8 +3,7 @@
 ## Current scheduler profile
 
 - Slurm version: 24.05.6.
-- User association: `clwang01|research||normal`.
-- Account: `research`.
+- User and Slurm account identifiers are intentionally omitted; read them from the local site configuration.
 - QoS observed: `normal`.
 - Default partition: `node`.
 - Partitions discovered: `node`, `fat`, `gpu`.
@@ -12,8 +11,8 @@
 | Partition | Configured resources | Account policy |
 |---|---|---|
 | `node` | 10 nodes, 192 CPUs and 500000 MB per node | ALL accounts |
-| `fat` | 1 node, 224 CPUs and 4120000 MB | research, reno, test |
-| `gpu` | 1 node, 128 CPUs, 1030000 MB, 8 × `gpu:l20` | research, reno, test |
+| `fat` | 1 node, 224 CPUs and 4120000 MB | site-specific; verify live |
+| `gpu` | 1 node, 128 CPUs, 1030000 MB, 8 × `gpu:l20` | site-specific; verify live |
 
 These are configured resources, not a promise of immediate availability. Use `sinfo` and `scontrol show node` at submission time. Avoid basing a job request on a node's previously observed transient allocation.
 
@@ -41,7 +40,7 @@ Do not infer success from a successful `sbatch` response. Follow the Job ID thro
 
 ```bash
 # Queue for the user
-squeue -u clwang01
+squeue -u "$USER"
 
 # Detailed live job record
 scontrol show job JOB_ID
@@ -57,7 +56,7 @@ sinfo -N -o '%N %P %t %c %m %G'
 ## Storage policy
 
 - Shared GPFS mount: `/hpcdata`.
-- User Home: `/hpcdata/home/research/clwang01`.
+- User Home: `/hpcdata/home/<slurm-account>/<login-user>`.
 - A cluster-wide report showed 950 TB total and 741 TB available at the time of measurement. This is not a personal quota.
 - Personal quota remains unknown. Do not describe storage as unlimited.
 - Do not assume `/tmp` is shared, persistent, or suitable for large calculation output.

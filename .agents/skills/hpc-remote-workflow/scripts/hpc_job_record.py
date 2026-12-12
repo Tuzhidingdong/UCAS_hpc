@@ -265,6 +265,8 @@ def create(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
     if min(a.nodes, a.ntasks, a.cpus_per_task) < 1:
         raise ValueError("nodes, ntasks, and cpus-per-task must be positive integers")
+    if not isinstance(a.account, str) or not a.account.strip():
+        raise ValueError("Set UCAS_HPC_ACCOUNT locally or pass --account before creating a job record")
     if not a.mem.strip() or not a.time.strip():
         raise ValueError("memory and time requests must be non-empty")
     primary = file_info(a.primary_input, root)
@@ -453,7 +455,7 @@ def main():
     c.add_argument("--input", action="append", default=[])
     c.add_argument("--workload-class", default="")
     c.add_argument("--purpose", choices=("smoke","production","benchmark"), default="smoke")
-    c.add_argument("--connection-alias", default="hpc"); c.add_argument("--account", default="research")
+    c.add_argument("--connection-alias", default="hpc"); c.add_argument("--account", default=os.environ.get("UCAS_HPC_ACCOUNT", ""))
     c.add_argument("--qos", default=""); c.add_argument("--nodes", type=int, default=1)
     c.add_argument("--ntasks", type=int, default=1); c.add_argument("--cpus-per-task", type=int, default=1)
     c.add_argument("--gres", default=""); c.add_argument("--success-marker", default="")

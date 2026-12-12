@@ -26,7 +26,7 @@ class UcasCallableContractTests(unittest.TestCase):
         config = {
             "schema_version": 1,
             "connection_alias": "hpc",
-            "slurm": {"account": "research"},
+            "slurm": {"account": "test-account"},
             "storage": {"remote_project_root": "/sanitized/ucas/projects"},
             "project": {"remote_directory": "/sanitized/ucas/projects/demo"},
             "software": {"preferred_modules": {"cp2k": "cp2k/2025.2-openmpi"}},
@@ -40,7 +40,7 @@ class UcasCallableContractTests(unittest.TestCase):
                     "cpus_per_task": 1,
                     "memory": "4G",
                     "walltime": "00:10:00",
-                    "account": "research",
+                    "account": "test-account",
                     "output_files": {
                         "cp2k_output": {"relative_path": "cp2k.out", "format_id": "cp2k-output"},
                         "slurm_stdout": {"relative_path": "slurm-%j.out", "format_id": "text"},
