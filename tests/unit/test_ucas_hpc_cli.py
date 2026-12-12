@@ -1192,7 +1192,9 @@ class UcasCallableContractTests(unittest.TestCase):
         self.assertIn("export OMP_NUM_THREADS=1", orca_rendered)
         self.assertIn("OMPI_MCA_hwloc_base_binding_policy=core", orca_rendered)
         self.assertIn("module load lammps/22Jul2025", lammps_rendered)
-        self.assertIn('"$LMP_BIN" -in "$INPUT"', lammps_rendered)
+        self.assertIn("command -v mpirun", lammps_rendered)
+        self.assertIn('mpirun -np "${SLURM_NTASKS:?SLURM_NTASKS is not set}" "$LMP_BIN" -in "$INPUT"', lammps_rendered)
+        self.assertNotIn("srun --ntasks", lammps_rendered)
         with self.assertRaisesRegex(ValueError, "absolute POSIX path"):
             render_slurm_template(orca_template, {
                 "ORCA_MODULE": "orca/6.1.0",
