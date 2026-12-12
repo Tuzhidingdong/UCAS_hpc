@@ -1,0 +1,28 @@
+name: UCAS HPC callable contract
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  contract-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Compile callable interface
+        run: python -m py_compile .agents/skills/hpc-remote-workflow/scripts/ucas_hpc_cli.py
+      - name: Run existing and contract unit tests
+        run: python -m unittest discover -s tests/unit -v
+      - name: Verify capabilities response is JSON
+        run: python .agents/skills/hpc-remote-workflow/scripts/ucas_hpc_cli.py --request tests/fixtures/ucas-capabilities.request.json > /tmp/ucas-response.json
+      - name: Assert machine response identity
+        run: python -c "import json; d=json.load(open('/tmp/ucas-response.json', encoding='utf-8')); assert d['backend_id']=='ucas_hpc' and d['state']=='READY'"
+      - name: Print sanitized capabilities response for acceptance evidence
+        run: cat /tmp/ucas-response.json

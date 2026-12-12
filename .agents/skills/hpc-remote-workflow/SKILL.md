@@ -31,6 +31,23 @@ ssh hpc "hostname; whoami; pwd"
 
 Expected account and host: `clwang01@login`. A password prompt or authentication failure is a connection problem; do not repeatedly retry passwords or alter server authentication settings.
 
+
+## Machine-callable interface
+
+The native child-process entry point is scripts/ucas_hpc_cli.py; its contract is ../../../docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md. The installer copies the CLI, hpc_job_record.py, repository Slurm template and contract schemas into the installed Skill. Parent processes must use argv arrays and shell=False; do not route through OpenCode or another Agent runtime.
+
+The CLI accepts both the UCAS-native v1 request and Pipeline's shared pipeline-hpc-call/1.0.0 envelope. For Pipeline's generic process protocol, invoke ucas_hpc_cli.py <operation> --request <private-json-file> and configure protocol pipeline_hpc_callable_v1 in local-only runtime configuration. Pipeline's specialized ucas_hpc_cli_v1 adapter currently blocks prepare/validate_input/submit/collect before calling UCAS; do not select that legacy adapter for a full lifecycle until its operation gate is updated.
+
+- Pipeline sends immutable input/dependency descriptors, calculation_operation, resource_profile ID and requested output roles. It never sends Slurm directives, a script, SSH alias or remote paths.
+- preflight resolves local hpc-project.json and renders the repository-owned CP2K Slurm template without remote side effects.
+- validate_input stages only explicitly named CP2K inputs into a unique owner-marked temporary workspace, verifies remote hashes, captures --version and executable SHA-256, runs cp2k.psmp --check and cleans only its own temporary workspace. No job record or sbatch.
+- prepare stages only declared files plus the backend-rendered Slurm script and persists invocation/idempotency reservation in the existing .hpc/job-records ledger.
+- submit requires a one-time owner credential. Issue it separately in an interactive terminal using ucas_hpc_cli.py --request submit-request.json --authorize; inspect the exact package digest and calculation operation, then type the phrase shown. The credential expires after ten minutes, is accepted once and is stored only as a SHA-256 digest in the local job record. A JSON APPROVED flag is not sufficient.
+- A disconnected/ambiguous submit response becomes SUBMISSION_UNKNOWN. Reconcile the same invocation_ref against the unique backend-generated Slurm job name. Never resubmit the uncertain invocation.
+- collect retrieves only selected output roles declared by the immutable package and mapped by the UCAS resource profile. It returns SHA-256 plus local_path and file:// URI.
+
+All lifecycle records use the existing hpc_job_record.py directory/schema. Do not create a parallel ledger. BLOCKED and SUBMISSION_UNKNOWN are terminal safety signals for the caller; do not bypass them with SSH/SCP/Slurm calls or a second invocation under the same idempotency key. Keep hpc-project.json and authorization credentials private.
+
 ## Task routing
 
 ### Read-only inspection

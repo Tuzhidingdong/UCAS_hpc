@@ -121,3 +121,22 @@ The CP2K 2025.2/OpenMPI 5.0.8/PLUMED 2.9.3 environment passed module and executa
 - Never cancel jobs without explicit authorization.
 - Never infer GPU support from the presence of a GPU partition. Verify the exact application build and runtime separately.
 - Do not treat cluster-wide free storage as the user's personal quota.
+
+
+## Direct callable interface (contract v1.0)
+
+The installed hpc-remote-workflow Skill exposes a native JSON CLI. UCAS owns connection, module, resource profile, script rendering, staging, scheduler and result collection. Pipeline sends immutable file references plus a resource-profile identifier; it does not send Slurm scripts.
+
+UCAS-native invocation:
+
+    python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py --request .\request.json
+
+Pipeline generic process invocation:
+
+    python .\.agents\skills\hpc-remote-workflow\scripts\ucas_hpc_cli.py prepare --request .\private-request.json
+
+Supported operations are capabilities, preflight, validate_input, prepare, submit, status, reconcile and collect. validate_input captures CP2K --version, executable path/SHA-256 and --check evidence in a temporary marked workspace, then removes it. prepare stages only declared inputs and the UCAS-rendered template. submit requires a one-time interactive owner credential and persists the invocation reservation in the existing .hpc/job-records ledger before sbatch. A lost submit response becomes SUBMISSION_UNKNOWN; reconcile uses the exact invocation marker and never resubmits. collect returns only declared outputs with hashes and local file URIs.
+
+For Pipeline, configure the generic pipeline_hpc_callable_v1 protocol and an argv array pointing to this CLI. Pipeline's older specialized ucas_hpc_cli_v1 consumer adapter still limits calls to capabilities/status/reconcile; use the generic process protocol until that consumer-side hard gate is revised. Keep the real hpc-project.json and authorization credential private.
+
+See docs/UCAS_HPC_CALLABLE_INTERFACE_V1.md and the request/response schemas for exact digests, output-role mappings, owner authorization and Windows acceptance commands.

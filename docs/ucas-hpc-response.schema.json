@@ -1,0 +1,380 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Tuzhidingdong/UCAS_hpc/blob/main/docs/ucas-hpc-response.schema.json",
+  "title": "UCAS HPC and Pipeline native callable response",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/ucasResponse"
+    },
+    {
+      "$ref": "#/$defs/pipelineResponse"
+    }
+  ],
+  "$defs": {
+    "diagnostic": {
+      "type": "object",
+      "required": [
+        "code",
+        "severity",
+        "message"
+      ],
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "warning",
+            "error"
+          ]
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "output": {
+      "type": "object",
+      "properties": {
+        "artifact_ref": {
+          "type": "string"
+        },
+        "artifact_id": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string"
+        },
+        "format_id": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "local_path": {
+          "type": "string"
+        },
+        "uri": {
+          "type": "string",
+          "pattern": "^file://"
+        }
+      },
+      "required": [
+        "role",
+        "sha256"
+      ],
+      "additionalProperties": true
+    },
+    "validation": {
+      "type": "object",
+      "properties": {
+        "cp2k_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cp2k_version_evidence": {
+          "type": "string"
+        },
+        "cp2k_executable_path": {
+          "type": "string"
+        },
+        "cp2k_executable_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "cp2k_check_status": {
+          "enum": [
+            "not_run",
+            "passed",
+            "failed"
+          ]
+        },
+        "cp2k_check_output": {
+          "type": "string"
+        },
+        "staged_file_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "temporary_workspace_cleaned": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": true
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "supported_operations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "ucasResponse": {
+      "type": "object",
+      "required": [
+        "contract_version",
+        "backend_id",
+        "interface_version",
+        "workflow_revision",
+        "operation",
+        "state",
+        "diagnostics",
+        "outputs",
+        "observed_at_utc"
+      ],
+      "properties": {
+        "contract_version": {
+          "const": "1.0"
+        },
+        "backend_id": {
+          "const": "ucas_hpc"
+        },
+        "interface_version": {
+          "type": "string"
+        },
+        "workflow_revision": {
+          "type": "string"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "invocation_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "idempotency_key": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pipeline": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "properties": {
+            "task_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "run_ref": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false
+        },
+        "state": {
+          "enum": [
+            "READY",
+            "VALIDATED",
+            "PREPARED",
+            "SUBMITTED",
+            "PENDING",
+            "RUNNING",
+            "AWAITING_VALIDATION",
+            "COMPLETED",
+            "FAILED",
+            "SUBMISSION_UNKNOWN",
+            "BLOCKED",
+            "UNKNOWN"
+          ]
+        },
+        "backend_job_ref": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "job_record_ref": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "prepared_reference": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "package_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "input_digests": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "artifact_ref",
+              "sha256"
+            ],
+            "properties": {
+              "artifact_ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          }
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/output"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "observed_at_utc": {
+          "type": "string"
+        },
+        "validation": {
+          "$ref": "#/$defs/validation"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        },
+        "authorization": {
+          "type": "object"
+        }
+      },
+      "additionalProperties": true
+    },
+    "pipelineResponse": {
+      "type": "object",
+      "required": [
+        "contract_id",
+        "contract_version",
+        "backend_id",
+        "operation",
+        "invocation_id",
+        "state",
+        "backend_interface_version",
+        "backend_workflow_revision",
+        "outputs",
+        "diagnostics"
+      ],
+      "properties": {
+        "contract_id": {
+          "const": "pipeline-hpc-call"
+        },
+        "contract_version": {
+          "const": "1.0.0"
+        },
+        "backend_id": {
+          "const": "ucas"
+        },
+        "operation": {
+          "type": "string"
+        },
+        "invocation_id": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "READY",
+            "VALIDATED",
+            "PREPARED",
+            "SUBMITTED",
+            "QUEUED",
+            "RUNNING",
+            "SUBMISSION_UNKNOWN",
+            "COMPLETED",
+            "FAILED",
+            "BLOCKED",
+            "UNAVAILABLE",
+            "PENDING",
+            "AWAITING_VALIDATION",
+            "UNKNOWN"
+          ]
+        },
+        "backend_interface_version": {
+          "type": "string"
+        },
+        "backend_workflow_revision": {
+          "type": "string"
+        },
+        "package_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "prepared_reference": {
+          "type": "string"
+        },
+        "job_reference": {
+          "type": "object",
+          "properties": {
+            "opaque_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "opaque_id"
+          ]
+        },
+        "outputs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/output"
+          }
+        },
+        "diagnostics": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/diagnostic"
+          }
+        },
+        "capabilities": {
+          "$ref": "#/$defs/capabilities"
+        },
+        "validation": {
+          "$ref": "#/$defs/validation"
+        },
+        "scheduler_state": {
+          "type": "string"
+        },
+        "application_state": {
+          "type": "string"
+        },
+        "application_exit_code": {
+          "type": "integer"
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

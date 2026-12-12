@@ -43,7 +43,15 @@ def matching_records(root, software, module, workload):
         if r.get("workload_class") != workload: continue
         if s.get("state") != "COMPLETED" or s.get("exit_code") not in {"0:0","0"}: continue
         out.append(r)
-    return sorted(out, key=lambda r: r.get("created_at_utc",""))
+    # Filesystem iteration order is not stable. Keep chronological ordering
+    # when timestamps exist and use the numeric Job ID as a deterministic
+    # tie-breaker (and fallback for legacy records without timestamps).
+    def record_order(record):
+        job_id = str(record.get("job_id", ""))
+        match = re.match(r"^(\\d+)(?:_(\\d+))?$", job_id)
+        natural_id = (int(match.group(1)), int(match.group(2) or 0)) if match else (2**63 - 1, 2**63 - 1)
+        return (str(record.get("created_at_utc") or ""), natural_id, job_id)
+    return sorted(out, key=record_order)
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)

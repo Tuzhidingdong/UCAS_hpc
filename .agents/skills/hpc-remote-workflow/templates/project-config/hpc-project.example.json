@@ -29,5 +29,34 @@
       "cp2k": "cp2k/2025.2-openmpi"
     },
     "never_assume_gpu_support": true
+  },
+  "resource_profiles": {
+    "cp2k-2025.2-openmpi-template-default": {
+      "software": "cp2k",
+      "template": "cp2k-2025.2-openmpi.slurm",
+      "module": "cp2k/2025.2-openmpi",
+      "partition": "node",
+      "nodes": 1,
+      "ntasks": 48,
+      "cpus_per_task": 1,
+      "memory": "120G",
+      "walltime": "24:00:00",
+      "account": "research",
+      "profile_note": "Repository template baseline only. Review workload sizing and current partition/account availability before authorizing a calculation.",
+      "output_files": {
+        "cp2k_output": {
+          "relative_path": "cp2k.out",
+          "format_id": "cp2k-output"
+        },
+        "slurm_stdout": {
+          "relative_path": "slurm-%j.out",
+          "format_id": "text"
+        },
+        "slurm_stderr": {
+          "relative_path": "slurm-%j.err",
+          "format_id": "text"
+        }
+      }
+    }
   }
 }

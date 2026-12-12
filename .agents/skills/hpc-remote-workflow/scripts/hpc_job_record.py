@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Maintain explicit local Slurm run records; hashes only named files."""
 from __future__ import annotations
-import argparse, hashlib, json, re, shlex, subprocess, sys, tempfile
+import argparse, hashlib, json, os, re, shlex, subprocess, sys, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +69,197 @@ def refresh_status(r):
         r["status"] = state
     else:
         r["status"] = "UNKNOWN"
+
+
+def invocation_ledger_dir(root):
+    """Return the existing UCAS job-record directory; reservations are not a second ledger."""
+    return Path(root).expanduser().resolve() / ".agents" / "skills" / "hpc-remote-workflow" / ".hpc" / "job-records"
+
+
+def invocation_record_path(root, invocation_ref):
+    digest = hashlib.sha256(str(invocation_ref).encode("utf-8")).hexdigest()
+    return invocation_ledger_dir(root) / ("invocation-" + digest + ".json")
+
+
+def find_invocation(root, invocation_ref=None, idempotency_key=None):
+    """Find a submission reservation/job record by stable invocation or idempotency identity."""
+    if not invocation_ref and not idempotency_key:
+        raise ValueError("invocation_ref or idempotency_key is required")
+    folder = invocation_ledger_dir(root)
+    matches = []
+    if not folder.is_dir():
+        return None
+    for path in folder.glob("*.json"):
+        try:
+            record = load(path)
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        if invocation_ref and record.get("invocation_ref") != invocation_ref:
+            continue
+        if idempotency_key and record.get("idempotency_key") != idempotency_key:
+            continue
+        if record.get("record_kind") == "callable_invocation":
+            matches.append((path, record))
+    if not matches:
+        return None
+    # A bind operation writes the numeric Job-ID record before deleting its reservation.
+    # During that tiny atomicity window both entries may exist; prefer the numeric record.
+    matches.sort(key=lambda item: (bool(item[1].get("job_id")), item[1].get("updated_at_utc", "")), reverse=True)
+    first_path, first_record = matches[0]
+    for _, other in matches[1:]:
+        for field in ("invocation_ref", "idempotency_key", "package_sha256", "calculation_operation"):
+            if first_record.get(field) != other.get(field):
+                raise ValueError("Conflicting UCAS invocation records exist; refusing an ambiguous lookup")
+    return first_path, first_record
+
+
+def reserve_invocation(root, record):
+    """Durably reserve an invocation in the existing job-record ledger before any sbatch call."""
+    root = Path(root).expanduser().resolve(strict=True)
+    required = ("invocation_ref", "idempotency_key", "package_sha256", "calculation_operation")
+    if any(not isinstance(record.get(key), str) or not record[key].strip() for key in required):
+        raise ValueError("invocation reservation is missing a stable identity or package binding")
+    folder = invocation_ledger_dir(root)
+    lock = acquire_ledger_lock(root)
+    try:
+        path = invocation_record_path(root, record["invocation_ref"])
+        existing = find_invocation(root, invocation_ref=record["invocation_ref"])
+        if existing:
+            old_path, old_record = existing
+            for field in required:
+                if old_record.get(field) != record.get(field):
+                    raise ValueError("invocation_ref already exists with a different immutable package or idempotency binding")
+            return old_path, old_record, False
+        by_key = find_invocation(root, idempotency_key=record["idempotency_key"])
+        if by_key:
+            old_path, old_record = by_key
+            if old_record.get("invocation_ref") != record["invocation_ref"] or old_record.get("package_sha256") != record["package_sha256"]:
+                raise ValueError("idempotency_key is already bound to a different invocation/package")
+            return old_path, old_record, False
+        payload = dict(record)
+        payload.update({
+            "schema_version": 1, "record_kind": "callable_invocation", "job_id": None,
+            "created_at_utc": now(), "updated_at_utc": now(),
+        })
+        save(path, payload)
+        return path, payload, True
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def update_invocation(root, invocation_ref, updates):
+    """Atomically update the existing invocation/job record without creating another store."""
+    lock = acquire_ledger_lock(root)
+    try:
+        found = find_invocation(root, invocation_ref=invocation_ref)
+        if not found:
+            raise FileNotFoundError("No matching UCAS invocation reservation exists")
+        path, record = found
+        updated = dict(record)
+        updated.update(dict(updates))
+        updated["updated_at_utc"] = now()
+        save(path, updated)
+        return path, updated
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def bind_invocation_job(root, invocation_ref, job_id):
+    """Promote the reservation into the existing numeric Slurm job-record filename."""
+    if not JOB_RE.fullmatch(str(job_id)):
+        raise ValueError("Invalid Slurm job ID")
+    lock = acquire_ledger_lock(root)
+    try:
+        found = find_invocation(root, invocation_ref=invocation_ref)
+        if not found:
+            raise FileNotFoundError("No matching UCAS invocation reservation exists")
+        source, record = found
+        target = target_path(Path(root).expanduser().resolve(), str(job_id))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if target.exists():
+            existing = load(target)
+            if existing.get("invocation_ref") != invocation_ref or existing.get("package_sha256") != record.get("package_sha256"):
+                raise FileExistsError("Refusing to overwrite an unrelated UCAS job record")
+        promoted = dict(record)
+        promoted["job_id"] = str(job_id)
+        promoted["record_kind"] = "callable_invocation"
+        promoted["status"] = "SUBMITTED"
+        promoted["state"] = "SUBMITTED"
+        promoted.setdefault("slurm", {})["state"] = "SUBMITTED"
+        promoted["updated_at_utc"] = now()
+        save(target, promoted)
+        if source != target:
+            source.unlink(missing_ok=True)
+        return target, promoted
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def record_invocation_results(root, job_id, result_paths):
+    """Register only explicitly collected local files in the existing job record."""
+    lock = acquire_ledger_lock(root)
+    try:
+        path = target_path(Path(root).expanduser().resolve(), str(job_id))
+        record = load(path)
+        results = list(record.get("results", []))
+        known = {item.get("path") if isinstance(item, dict) else str(item) for item in results}
+        for raw_path in result_paths:
+            item = file_info(raw_path, Path(root).expanduser().resolve())
+            if item["path"] not in known:
+                results.append(item)
+                known.add(item["path"])
+        record["results"] = results
+        record["updated_at_utc"] = now()
+        save(path, record)
+        return path, record
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def ledger_lock_path(root):
+    return invocation_ledger_dir(root) / ".callable-ledger.lock"
+
+
+def acquire_ledger_lock(root):
+    folder = invocation_ledger_dir(root)
+    folder.mkdir(parents=True, exist_ok=True)
+    lock = ledger_lock_path(root)
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise RuntimeError("Another process is updating the UCAS job-record ledger; retry only after it exits") from exc
+    os.close(fd)
+    return lock
+
+
+def claim_submission(root, invocation_ref, package_sha256, calculation_operation,
+                     authorization_ref, consumed_at_utc):
+    """Single-writer transition PREPARED -> SUBMITTING, consumed exactly once."""
+    lock = acquire_ledger_lock(root)
+    try:
+        found = find_invocation(root, invocation_ref=invocation_ref)
+        if not found:
+            raise FileNotFoundError("No matching UCAS invocation reservation exists")
+        path, record = found
+        if record.get("state") != "PREPARED" or record.get("job_id"):
+            raise ValueError("Only a PREPARED invocation without a Job ID can be claimed for submission")
+        if record.get("package_sha256") != package_sha256 or record.get("calculation_operation") != calculation_operation:
+            raise ValueError("Submission claim does not match the immutable package binding")
+        auth = record.get("authorization")
+        if not isinstance(auth, dict) or auth.get("authorization_ref") != authorization_ref or auth.get("consumed_at_utc"):
+            raise ValueError("The one-time owner authorization is absent, mismatched, or already consumed")
+        updated = dict(record)
+        updated_auth = dict(auth)
+        updated_auth["consumed_at_utc"] = consumed_at_utc
+        updated["authorization"] = updated_auth
+        updated["state"] = "SUBMITTING"
+        updated["status"] = "SUBMITTING"
+        updated["slurm"] = {**record.get("slurm", {}), "state": "SUBMITTING"}
+        updated["updated_at_utc"] = now()
+        save(path, updated)
+        return path, updated
+    finally:
+        lock.unlink(missing_ok=True)
 
 def create(a):
     root = Path(a.project_root).expanduser().resolve(strict=True)
