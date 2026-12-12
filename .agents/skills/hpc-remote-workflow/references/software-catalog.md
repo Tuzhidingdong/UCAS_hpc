@@ -101,7 +101,7 @@ mpirun --version
 
 ## CP2K H2O-64 short application validation
 
-On 2026-11-10, the project owner reported a successful short Slurm run using the official local input `tests/H2O/H2O-64.inp` (test copy only; original file remained unchanged). The test copy reduced the MD length from 10 to 3 steps. Job `172047` ran on `node07`, partition `node`, account `research`, with 8 MPI tasks, 16 GB memory, and a 15-minute time limit. Slurm reported `COMPLETED`, exit code `0:0`; CP2K output contained the normal `PROGRAM ENDED AT` marker and an energy file was produced. The report states CP2K took approximately 51 seconds.
+On 2026-11-10, the project owner reported a successful short Slurm run using the official local input `tests/H2O/H2O-64.inp` (test copy only; original file remained unchanged). The test copy reduced the MD length from 10 to 3 steps. Job `172047` ran on `node07`, partition `node`, the locally configured Slurm account, with 8 MPI tasks, 16 GB memory, and a 15-minute time limit. Slurm reported `COMPLETED`, exit code `0:0`; CP2K output contained the normal `PROGRAM ENDED AT` marker and an energy file was produced. The report states CP2K took approximately 51 seconds.
 
 This validates a short CPU/MPI application run and the upload-submit-monitor-retrieve workflow. It does not validate a full 10-step or production-length trajectory, long-time NVE stability, production performance, GPU execution, or PLUMED-coupled dynamics. PLUMED was built into the executable but was not requested by this input.
 
@@ -140,7 +140,7 @@ A directory existing under `/public/software` does not by itself establish permi
 The examples under `/public/example` contain useful evidence about historical launch patterns, but some are stale:
 - CP2K examples reference `batch`, `8336c`, `cp2k-2024.3`, or an old unversioned `CP2K` module. These are not the current discovered partition/module names.
 - LAMMPS examples reference `batch`, old module `lammps-29Aug2024`, and account `test`.
-- The ORCA example references account `reno`; the user's verified Slurm account is `research`.
+- The ORCA example references account `reno`; the user's Slurm account is configured locally and is not published here.
 - One LAMMPS example subdirectory was not readable by the user. Do not attempt to bypass file permissions.
 
 Extract general ideas (SBATCH structure, output naming, working-directory handling) but generate fresh scripts using the current cluster profile and tested application modules.
