@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #SBATCH --job-name=cp2k
 #SBATCH --partition=node
-#SBATCH --account=research
+#SBATCH --account=YOUR_SLURM_ACCOUNT
 #SBATCH --nodes=1
 #SBATCH --ntasks=48
 #SBATCH --cpus-per-task=1
