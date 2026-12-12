@@ -36,4 +36,5 @@ export OMP_PROC_BIND=close
 
 echo "LAMMPS executable: $LMP_BIN"
 echo "LAMMPS module: @@LAMMPS_MODULE@@"
-srun --ntasks="${SLURM_NTASKS:?SLURM_NTASKS is not set}" "$LMP_BIN" -in "$INPUT"
+command -v mpirun >/dev/null 2>&1 || { echo "ERROR: mpirun is unavailable after module load" >&2; exit 10; }
+mpirun -np "${SLURM_NTASKS:?SLURM_NTASKS is not set}" "$LMP_BIN" -in "$INPUT"
