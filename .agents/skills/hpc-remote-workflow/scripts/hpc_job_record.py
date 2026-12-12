@@ -267,6 +267,8 @@ def create(a):
         raise ValueError("nodes, ntasks, and cpus-per-task must be positive integers")
     if not isinstance(a.account, str) or not a.account.strip():
         raise ValueError("Set UCAS_HPC_ACCOUNT locally or pass --account before creating a job record")
+    if not isinstance(a.account, str) or not a.account.strip():
+        raise ValueError("Set UCAS_HPC_ACCOUNT locally or pass --account before creating a job record")
     if not a.mem.strip() or not a.time.strip():
         raise ValueError("memory and time requests must be non-empty")
     primary = file_info(a.primary_input, root)

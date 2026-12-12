@@ -45,10 +45,21 @@ class UcasCallableContractTests(unittest.TestCase):
                         "cp2k_output": {"relative_path": "cp2k.out", "format_id": "cp2k-output"},
                         "slurm_stdout": {"relative_path": "slurm-%j.out", "format_id": "text"},
                     },
+                },
+                "ucas-cpu": {
+                    "software": "cp2k",
+                    "template": "cp2k-2025.2-openmpi.slurm",
+                    "partition": "node",
+                    "nodes": 1,
+                    "ntasks": 1,
+                    "cpus_per_task": 1,
+                    "memory": "4G",
+                    "walltime": "00:10:00",
+                    "account": "test-account",
                 }
             },
         }
-        (root / "hpc-project.json").write_text(json.dumps(config), encoding="utf-8")
+        (Path(root) / "hpc-project.json").write_text(json.dumps(config), encoding="utf-8")
 
     def package_sha256(self, calculation: dict, package: dict) -> str:
         rows = []
@@ -522,7 +533,7 @@ class UcasCallableContractTests(unittest.TestCase):
             def fake_run(command, **kwargs):
                 commands.append(command)
                 if "sync" in command:
-                    return CompletedProcess(command, 0, "status=RUNNING\\n", "")
+                    return CompletedProcess(command, 0, "status=RUNNING\n", "")
                 if "show" in command:
                     return CompletedProcess(command, 0, record_path.read_text(encoding="utf-8"), "")
                 self.fail(f"Unexpected helper invocation: {command}")
@@ -675,7 +686,7 @@ class UcasCallableContractTests(unittest.TestCase):
             self.assertTrue(any("rm -rf --" in script for script in scripts))
 
 
-    def make_pipeline_request(self, root: Path, operation: str = "prepare") -> dict:
+    def make_cp2k_pipeline_request(self, root: Path, operation: str = "prepare") -> dict:
         self.write_project_config(root)
         input_path = root / "inputs" / "pipeline input.inp"
         input_path.parent.mkdir(parents=True, exist_ok=True)
@@ -700,6 +711,7 @@ class UcasCallableContractTests(unittest.TestCase):
             "contract_id": "pipeline-hpc-call",
             "contract_version": "1.0.0",
             "backend_id": "ucas",
+            "engine_name": "cp2k",
             "operation": operation,
             "invocation_id": "inv-pipeline-17-attempt-1",
             "idempotency_key": "d" * 64,
@@ -752,7 +764,7 @@ class UcasCallableContractTests(unittest.TestCase):
     def test_pipeline_package_identity_maps_to_backend_profile_and_ucas_template(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            raw = self.make_pipeline_request(root, "prepare")
+            raw = self.make_cp2k_pipeline_request(root, "prepare")
             with self.local_settings(root):
                 normalized = cli.normalize_pipeline_request(raw, "prepare")
                 audit = cli.validate_preflight(normalized)
@@ -801,6 +813,7 @@ class UcasCallableContractTests(unittest.TestCase):
                 "contract_id": "pipeline-hpc-call",
                 "contract_version": "1.0.0",
                 "backend_id": "ucas",
+                "engine_name": "cp2k",
                 "operation": "validate_input",
                 "invocation_id": "inv-validate-user-deck",
                 "idempotency_key": "f" * 64,
@@ -834,6 +847,639 @@ class UcasCallableContractTests(unittest.TestCase):
             payload = json.loads(stdout.getvalue())
             self.assertEqual(payload["operation"], "capabilities")
             self.assertEqual(len(stdout.getvalue().strip().splitlines()), 1)
+
+
+    def make_pipeline_request(self, engine: str, root: Path) -> dict:
+        self.write_project_config(root)
+        def descriptor(path: Path, artifact_id: str, role: str, name: str) -> dict:
+            return {
+                "artifact_id": artifact_id,
+                "local_path": str(path),
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "format_id": "text/plain",
+                "role": role,
+                "name": name,
+            }
+
+        if engine == "orca":
+            deck = root / "h2.inp"
+            deck.write_text("! HF DEF2-SVP\n* xyz 0 1\nH 0 0 0\nH 0 0 0.74\n*\n", encoding="utf-8")
+            inputs = [descriptor(deck, "ART-ORCA-INP", "primary_input", "h2.inp")]
+            dependencies = []
+            calculation_operation = "orca.energy"
+        elif engine == "lammps":
+            deck = root / "in.lammps"
+            structure = root / "structure.data"
+            potential = root / "CuZr.eam.alloy"
+            sidecar = root / "potentials.sha256"
+            deck.write_text(
+                "units metal\natom_style atomic\nread_data structure.data\n"
+                "pair_style eam/alloy\npair_coeff * * CuZr.eam.alloy Cu Zr\nrun 25\n",
+                encoding="utf-8",
+            )
+            structure.write_text("LAMMPS data fixture\n", encoding="utf-8")
+            potential.write_text("EAM potential fixture\n", encoding="utf-8")
+            potential_sha = hashlib.sha256(potential.read_bytes()).hexdigest()
+            sidecar.write_text(f"{potential_sha}  CuZr.eam.alloy\n", encoding="utf-8")
+            inputs = [
+                descriptor(deck, "ART-LMP-IN", "primary_input", "in.lammps"),
+                descriptor(structure, "ART-LMP-STRUCTURE", "structure", "structure.data"),
+            ]
+            dependencies = [
+                {
+                    **descriptor(potential, "ART-LMP-POT", "potential", "CuZr.eam.alloy"),
+                    "reference": "ART-LMP-POT",
+                },
+                {
+                    **descriptor(sidecar, "ART-LMP-SHA", "potential_sidecar", "potentials.sha256"),
+                    "reference": "ART-LMP-SHA",
+                },
+            ]
+            calculation_operation = "lammps.minimize"
+        else:
+            raise AssertionError(engine)
+
+        package = {
+            "package_id": f"fixture-{engine}",
+            "calculation_operation": calculation_operation,
+            "resource_profile": "ucas-cpu",
+            "inputs": inputs,
+            "dependencies": dependencies,
+            "requested_outputs": [],
+        }
+        identity = {
+            "calculation_operation": package["calculation_operation"],
+            "resource_profile": package["resource_profile"],
+            "requested_outputs": [],
+            "inputs": [
+                {key: item.get(key) for key in ("artifact_id", "sha256", "format_id", "role")}
+                for item in inputs
+            ],
+            "dependencies": [
+                {key: item.get(key) for key in ("reference", "sha256", "format_id", "role", "name")}
+                for item in dependencies
+            ],
+        }
+        package_sha = hashlib.sha256(json.dumps(
+            identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+        ).encode("utf-8")).hexdigest()
+        package["package_sha256"] = package_sha
+        return {
+            "contract_id": "pipeline-hpc-call",
+            "contract_version": "1.0.0",
+            "backend_id": "ucas",
+            "engine_name": engine,
+            "operation": "validate_input",
+            "invocation_id": f"inv-{engine}-test",
+            "idempotency_key": f"idem-{engine}-test",
+            "pipeline_reference": {"task_id": f"task-{engine}", "workflow_run_id": "run-1", "stage_id": "validate"},
+            "package": package,
+            "package_sha256": package_sha,
+        }
+
+    @staticmethod
+    def fake_engine_init_output(script: str, engine: str) -> str:
+        match = re.search(r'work_dir="\$HOME/([^"]+)"', script)
+        if match is None:
+            raise AssertionError("private remote work directory was not declared")
+        workdir = "/home/ucas/" + match.group(1)
+        mpi = (
+            "__UCAS_MPI_BEGIN__Open MPI v5.0.9\nOpenRTE 5.0.9__UCAS_MPI_END__\n"
+            if engine == "orca" else ""
+        )
+        packages = (
+            "__UCAS_LAMMPS_PACKAGES_BEGIN__MANYBODY REAXFF MOLECULE KSPACE EXTRA-PAIR ML-IAP__UCAS_LAMMPS_PACKAGES_END__\n"
+            if engine == "lammps" else ""
+        )
+        return (
+            mpi + packages
+            + "__UCAS_ENGINE_META__/public/software/" + engine + "/bin/"
+            + ("orca" if engine == "orca" else "lmp")
+            + "|" + ("a" if engine == "orca" else "b") * 64 + "\n"
+            + "__UCAS_WORKDIR__" + workdir + "\n"
+        )
+
+    def test_pipeline_engine_name_is_normalized_and_mismatch_fails_closed(self):
+        request = self.make_pipeline_request("orca", Path(tempfile.mkdtemp()))
+        request["engine_name"] = "ORCA"
+        cli.validate_request_envelope(request)
+        self.assertEqual(cli.response_base(request, "READY")["engine_name"], "orca")
+        request["engine_name"] = "lammps"
+        with patch.object(cli, "run_ssh") as ssh:
+            with self.assertRaisesRegex(cli.RequestError, "does not match calculation_operation"):
+                cli.validate_request_envelope(request)
+            from ucas_multi_engine import MultiEngineValidationError, validate_engine_name
+            with self.assertRaisesRegex(MultiEngineValidationError, "calculation_operation must begin"):
+                validate_engine_name("orca", "orca:unexpected")
+            self.assertEqual(validate_engine_name("ORCA", "orca.energy"), "orca")
+            with self.assertRaisesRegex(MultiEngineValidationError, "calculation_operation is required"):
+                validate_engine_name("orca", None, required=True)
+        ssh.assert_not_called()
+
+    def test_orca_preflight_checks_deck_and_remote_openmpi_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_pipeline_request("orca", Path(temp))
+            output = (
+                "__UCAS_MPI_BEGIN__Open MPI v5.0.9__UCAS_MPI_END__\n"
+                "__UCAS_ENGINE_META__/public/software/orca/bin/orca|" + "a" * 64 + "\n"
+            )
+            with patch.object(cli, "local_connection_settings", return_value=(Path(temp), "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli, "run_ssh", return_value=CompletedProcess(["ssh"], 0, output, "")) as ssh:
+                    response, code = cli.execute({
+                        **request, "operation": "preflight",
+                        "invocation_id": "inv-orca-preflight",
+                        "idempotency_key": "idem-orca-preflight",
+                    })
+            self.assertEqual(code, cli.EXIT_OK, response.get("diagnostics"))
+            self.assertEqual(response["state"], "READY")
+            self.assertEqual(response["preflight"]["module_name"], "orca/6.1.0")
+            self.assertIn("Open MPI", response["preflight"]["openmpi_version_evidence"])
+            ssh.assert_called_once()
+            self.assertIn("module load orca/6.1.0", ssh.call_args.args[1])
+            self.assertNotIn("sbatch", ssh.call_args.args[1])
+
+    def test_orca_validate_input_uses_mocked_transport_and_cleans_workspace(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("orca", root)
+            scripts = []
+            staged = []
+
+            def fake_ssh(alias, script, timeout=60):
+                scripts.append(script)
+                if "work_dir=" in script and "__UCAS_WORKDIR__" in script:
+                    return CompletedProcess(["ssh"], 0, self.fake_engine_init_output(script, "orca"), "")
+                if "mkdir -p" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                if "__UCAS_INPUT_HASH_" in script:
+                    rows = request["package"]["inputs"] + request["package"]["dependencies"]
+                    hashes = "".join(
+                        f"__UCAS_INPUT_HASH_{i}__{row['sha256']}\n"
+                        for i, row in enumerate(rows)
+                    )
+                    return CompletedProcess(["ssh"], 0, hashes, "")
+                if "rm -rf --" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                self.fail(f"Unexpected mocked ORCA command: {script}")
+
+            def fake_scp(command, **kwargs):
+                staged.append(command)
+                return CompletedProcess(command, 0, "", "")
+
+            with patch.object(cli, "local_connection_settings", return_value=(root, "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli, "run_ssh", side_effect=fake_ssh):
+                    with patch.object(cli.subprocess, "run", side_effect=fake_scp):
+                        response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "VALIDATED")
+            self.assertEqual(response["validation"]["engine_name"], "orca")
+            self.assertEqual(response["validation"]["deck_status"], "passed")
+            self.assertIn("Open MPI", response["validation"]["openmpi_version_evidence"])
+            self.assertTrue(response["validation"]["temporary_workspace_cleaned"])
+            self.assertEqual(len(staged), 1)
+            self.assertTrue(all(call[0] == "scp" for call in staged))
+            joined = "\n".join(scripts)
+            self.assertNotIn("sbatch", joined)
+            self.assertNotIn("srun", joined)
+            self.assertIn("rm -rf --", joined)
+
+    def test_lammps_preflight_checks_structure_and_potential_sidecar_hashes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_pipeline_request("lammps", Path(temp))
+            output = "__UCAS_LAMMPS_PACKAGES_BEGIN__MANYBODY REAXFF MOLECULE KSPACE EXTRA-PAIR ML-IAP__UCAS_LAMMPS_PACKAGES_END__\n" + "__UCAS_ENGINE_META__/public/software/lammps/bin/lmp|" + "b" * 64 + "\n"
+            with patch.object(cli, "local_connection_settings", return_value=(Path(temp), "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli, "run_ssh", return_value=CompletedProcess(["ssh"], 0, output, "")) as ssh:
+                    response, code = cli.execute({
+                        **request, "operation": "preflight",
+                        "invocation_id": "inv-lmp-preflight",
+                        "idempotency_key": "idem-lmp-preflight",
+                    })
+            self.assertEqual(code, cli.EXIT_OK, response.get("diagnostics"))
+            self.assertEqual(response["state"], "READY")
+            self.assertEqual(response["preflight"]["module_name"], "lammps/22Jul2025")
+            self.assertEqual(
+                response["preflight"]["detected_packages"],
+                ["EXTRA-PAIR", "KSPACE", "MANYBODY", "ML-IAP", "MOLECULE", "REAXFF"],
+            )
+            self.assertEqual(response["preflight"]["required_packages"], ["MANYBODY"])
+            self.assertIn("command -v lmp_mpi", ssh.call_args.args[1])
+            self.assertIn('"$exe" -h', ssh.call_args.args[1])
+            self.assertIn("Installed packages:", ssh.call_args.args[1])
+            self.assertIn("module use /public/software/oneapi-2025.2/modulefiles", ssh.call_args.args[1])
+
+    def test_lammps_validate_input_runs_remote_run_zero_with_mocked_transfer(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("lammps", root)
+            scripts = []
+            staged = []
+
+            def fake_ssh(alias, script, timeout=60):
+                scripts.append(script)
+                if "work_dir=" in script and "__UCAS_WORKDIR__" in script:
+                    return CompletedProcess(["ssh"], 0, self.fake_engine_init_output(script, "lammps"), "")
+                if "mkdir -p" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                if "__UCAS_INPUT_HASH_" in script and "-in .ucas-validation.in" in script:
+                    expected_hashes = re.findall(r'\[ "\$actual" = ([0-9a-f]{64}) \]', script)
+                    hashes = "".join(
+                        f"__UCAS_INPUT_HASH_{i}__{digest}\n"
+                        for i, digest in enumerate(expected_hashes)
+                    )
+                    return CompletedProcess(
+                        ["ssh"], 0, hashes + "Loop time of 0.000001 on 1 procs for 0 steps\n", ""
+                    )
+                if "rm -rf --" in script:
+                    return CompletedProcess(["ssh"], 0, "", "")
+                self.fail(f"Unexpected mocked LAMMPS command: {script}")
+
+            def fake_scp(command, **kwargs):
+                staged.append(command)
+                return CompletedProcess(command, 0, "", "")
+
+            with patch.object(cli, "local_connection_settings", return_value=(root, "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli, "run_ssh", side_effect=fake_ssh):
+                    with patch.object(cli.subprocess, "run", side_effect=fake_scp):
+                        response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "VALIDATED")
+            self.assertEqual(response["validation"]["dry_run_status"], "passed")
+            self.assertEqual(response["validation"]["dry_run_command"], "lmp -in .ucas-validation.in")
+            self.assertTrue(response["validation"]["temporary_workspace_cleaned"])
+            self.assertEqual(len(staged), 5)  # in.lammps, structure.data, potential, sidecar and generated run-0 deck
+            check_script = next(script for script in scripts if "-in .ucas-validation.in" in script)
+            self.assertIn('"$exe_abs" -in .ucas-validation.in', check_script)
+            self.assertIn("run 25", (root / "in.lammps").read_text(encoding="utf-8"))
+            self.assertIn(".ucas-validation.in", staged[-1][-1])
+            self.assertNotIn("sbatch", "\n".join(scripts))
+
+    def test_lammps_run_zero_rejects_hidden_conditional_and_continued_run_commands(self):
+        from ucas_multi_engine import MultiEngineValidationError, _package_digest, validate_package
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("lammps", root)
+            deck = Path(request["package"]["inputs"][0]["local_path"])
+            unsafe_decks = (
+                'if "1 == 1" then "run 100"\n',
+                "run 100 &\n  every 5\n",
+                'variable n equal 1\nprint "run 100"\n',
+                "read_data structure.data\nread_data /etc/passwd\n",
+            )
+            for unsafe in unsafe_decks:
+                original = (
+                    "units metal\natom_style atomic\nread_data structure.data\n"
+                    "pair_style eam/alloy\npair_coeff * * CuZr.eam.alloy Cu Zr\n" + unsafe
+                )
+                deck.write_text(original, encoding="utf-8")
+                request["package"]["inputs"][0]["sha256"] = hashlib.sha256(deck.read_bytes()).hexdigest()
+                digest = _package_digest(request["package"])
+                request["package"]["package_sha256"] = digest
+                with self.subTest(unsafe=unsafe), self.assertRaises(MultiEngineValidationError):
+                    validate_package("lammps", request["package"], digest)
+
+    def test_lammps_rejects_potential_sidecar_digest_mismatch_before_transport(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("lammps", root)
+            sidecar = Path(request["package"]["dependencies"][1]["local_path"])
+            sidecar.write_text("0" * 64 + "  CuZr.eam.alloy\n", encoding="utf-8")
+            # Update the sidecar file's declared byte digest and canonical package digest.
+            request["package"]["dependencies"][1]["sha256"] = hashlib.sha256(sidecar.read_bytes()).hexdigest()
+            identity = {
+                "calculation_operation": request["package"]["calculation_operation"],
+                "resource_profile": request["package"]["resource_profile"],
+                "requested_outputs": [],
+                "inputs": [
+                    {key: item.get(key) for key in ("artifact_id", "sha256", "format_id", "role")}
+                    for item in request["package"]["inputs"]
+                ],
+                "dependencies": [
+                    {key: item.get(key) for key in ("reference", "sha256", "format_id", "role", "name")}
+                    for item in request["package"]["dependencies"]
+                ],
+            }
+            digest = hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")).hexdigest()
+            request["package"]["package_sha256"] = digest
+            request["package_sha256"] = digest
+            with patch.object(cli, "local_connection_settings", return_value=(root, "hpc", "cp2k/2025.2-openmpi")):
+                with patch.object(cli, "run_ssh") as ssh, patch.object(cli.subprocess, "run") as scp:
+                    response, code = cli.execute(request)
+            self.assertEqual(code, cli.EXIT_BLOCKED)
+            self.assertEqual(response["state"], "BLOCKED")
+            self.assertIn("potential sidecar SHA-256 mismatch", response["diagnostics"][0]["message"])
+            ssh.assert_not_called()
+            scp.assert_not_called()
+
+    def test_slurm_templates_render_engine_module_and_orca_absolute_executable(self):
+        from ucas_multi_engine import render_slurm_template
+        orca_template = (
+            ROOT / ".agents" / "skills" / "hpc-remote-workflow" / "templates" / "slurm"
+            / "orca-6.1.0-openmpi.slurm"
+        ).read_text(encoding="utf-8")
+        lammps_template = (
+            ROOT / ".agents" / "skills" / "hpc-remote-workflow" / "templates" / "slurm"
+            / "lammps-22jul2025-mpi.slurm"
+        ).read_text(encoding="utf-8")
+        orca_rendered = render_slurm_template(orca_template, {
+            "ORCA_MODULE": "orca/6.1.0",
+            "ORCA_ABSOLUTE_PATH": "/public/software/orca/bin/orca",
+        })
+        lammps_rendered = render_slurm_template(lammps_template, {
+            "LAMMPS_MODULE": "lammps/22Jul2025",
+        })
+        self.assertNotIn("@@", orca_rendered + lammps_rendered)
+        self.assertIn('ORCA_BIN="/public/software/orca/bin/orca"', orca_rendered)
+        self.assertIn("export OMP_NUM_THREADS=1", orca_rendered)
+        self.assertIn("OMPI_MCA_hwloc_base_binding_policy=core", orca_rendered)
+        self.assertIn("module load lammps/22Jul2025", lammps_rendered)
+        self.assertIn('"$LMP_BIN" -in "$INPUT"', lammps_rendered)
+        with self.assertRaisesRegex(ValueError, "absolute POSIX path"):
+            render_slurm_template(orca_template, {
+                "ORCA_MODULE": "orca/6.1.0",
+                "ORCA_ABSOLUTE_PATH": "relative/orca",
+            })
+
+
+    def test_orca_xyzfile_must_be_an_explicit_dependency(self):
+        from ucas_multi_engine import MultiEngineValidationError, _package_digest, validate_package
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("orca", root)
+            deck = Path(request["package"]["inputs"][0]["local_path"])
+            deck.write_text("! HF DEF2-SVP\n* xyzfile 0 1 h2.xyz\n", encoding="utf-8")
+            request["package"]["inputs"][0]["sha256"] = hashlib.sha256(deck.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(MultiEngineValidationError, "coordinates must be declared"):
+                validate_package("orca", request["package"], "0" * 64)
+
+            coords = root / "h2.xyz"
+            coords.write_text("2\nH2\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8")
+            request["package"]["dependencies"] = [{
+                "reference": "ART-ORCA-XYZ",
+                "local_path": str(coords),
+                "sha256": hashlib.sha256(coords.read_bytes()).hexdigest(),
+                "format_id": "xyz",
+                "role": "coordinate_file",
+                "name": "h2.xyz",
+            }]
+            digest = _package_digest(request["package"])
+            request["package"]["package_sha256"] = digest
+            validated = validate_package("orca", request["package"], digest)
+            self.assertEqual(validated["package_sha256"], digest)
+            self.assertEqual(len(validated["files"]), 2)
+
+    def test_lammps_structure_path_must_match_root_level_dry_run_path(self):
+        from ucas_multi_engine import MultiEngineValidationError, validate_package
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            request = self.make_pipeline_request("lammps", root)
+            request["package"]["inputs"][1]["name"] = "structures/structure.data"
+            with self.assertRaisesRegex(MultiEngineValidationError, "root-level structure.data"):
+                validate_package(
+                    "lammps", request["package"],
+                    request["package"]["package_sha256"],
+                )
+
+    def test_request_and_response_schemas_publish_engine_name(self):
+        request_schema = json.loads(
+            (ROOT / "docs" / "ucas-hpc-request.schema.json").read_text(encoding="utf-8")
+        )
+        response_schema = json.loads(
+            (ROOT / "docs" / "ucas-hpc-response.schema.json").read_text(encoding="utf-8")
+        )
+
+        def resolve_local_ref(document: dict, node: dict) -> dict:
+            """Resolve a local JSON Schema $ref through this document's $defs."""
+            resolved = node
+            visited = set()
+            while isinstance(resolved, dict) and "$ref" in resolved:
+                reference = resolved["$ref"]
+                self.assertTrue(
+                    reference.startswith("#/$defs/"),
+                    f"Expected a local $defs reference, got {reference!r}",
+                )
+                definition_name = reference.rsplit("/", 1)[-1]
+                self.assertNotIn(definition_name, visited, "Cyclic local schema reference")
+                visited.add(definition_name)
+                self.assertIn(definition_name, document["$defs"])
+                resolved = document["$defs"][definition_name]
+            return resolved
+
+        self.assertEqual(len(request_schema["oneOf"]), 2)
+        self.assertEqual(len(response_schema["oneOf"]), 2)
+
+        request_branches = [
+            resolve_local_ref(request_schema, branch)
+            for branch in request_schema["oneOf"]
+        ]
+        for schema in request_branches:
+            self.assertIn("engine_name", schema["properties"])
+            self.assertEqual(
+                schema["properties"]["engine_name"]["enum"],
+                ["cp2k", "orca", "lammps"],
+            )
+
+        response_branches = [
+            resolve_local_ref(response_schema, branch)
+            for branch in response_schema["oneOf"]
+        ]
+        for schema in response_branches:
+            self.assertIn("engine_name", schema["properties"])
+
+        pipeline_request = next(
+            schema for schema in request_branches
+            if "pipeline_reference" in schema.get("properties", {})
+        )
+        package_union = pipeline_request["properties"]["package"]
+        pipeline_package_ref = next(
+            option for option in package_union["oneOf"] if "$ref" in option
+        )
+        pipeline_package = resolve_local_ref(request_schema, pipeline_package_ref)
+        package_properties = pipeline_package["properties"]
+
+        self.assertEqual(
+            package_properties["requested_outputs"]["items"]["minLength"], 1
+        )
+        input_schema = resolve_local_ref(
+            request_schema, package_properties["inputs"]["items"]
+        )
+        dependency_schema = resolve_local_ref(
+            request_schema, package_properties["dependencies"]["items"]
+        )
+        self.assertIn("artifact_id", input_schema["properties"])
+        self.assertIn("reference", dependency_schema["properties"])
+
+    def test_multiengine_rejects_nonportable_remote_names_and_invalid_requested_outputs(self):
+        from ucas_multi_engine import MultiEngineValidationError, validate_package
+        with tempfile.TemporaryDirectory() as temp:
+            request = self.make_pipeline_request("orca", Path(temp))
+            package = request["package"]
+            digest = package["package_sha256"]
+            for name in ("h2 deck.inp", "h2;echo.inp", "sub dir/h2.inp"):
+                package["inputs"][0]["name"] = name
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(MultiEngineValidationError, "SCP-portable path components"):
+                        validate_package("orca", package, digest)
+            package["inputs"][0]["name"] = "h2.inp"
+            for outputs in ([1], [""], [None]):
+                package["requested_outputs"] = outputs
+                with self.subTest(requested_outputs=outputs):
+                    with self.assertRaisesRegex(MultiEngineValidationError, "requested_outputs must be an array of non-empty strings"):
+                        validate_package("orca", package, digest)
+
+    def test_multiengine_requires_artifact_ids_for_inputs_and_references_for_dependencies(self):
+        from ucas_multi_engine import MultiEngineValidationError, validate_package
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            input_request = self.make_pipeline_request("lammps", root)
+            input_row = input_request["package"]["inputs"][0]
+            input_row["reference"] = input_row.pop("artifact_id")
+            with self.assertRaisesRegex(MultiEngineValidationError, r"package\.inputs\[0\]\.artifact_id"):
+                validate_package("lammps", input_request["package"], input_request["package"]["package_sha256"])
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dependency_request = self.make_pipeline_request("lammps", root)
+            dependency_row = dependency_request["package"]["dependencies"][0]
+            dependency_row["artifact_id"] = dependency_row.pop("reference")
+            with self.assertRaisesRegex(MultiEngineValidationError, r"package\.dependencies\[0\]\.reference"):
+                validate_package("lammps", dependency_request["package"], dependency_request["package"]["package_sha256"])
+
+    def test_pipeline_rejects_conflicting_package_digest_locations(self):
+        request = {
+            "package": {"package_sha256": "a" * 64},
+            "package_sha256": "b" * 64,
+        }
+        with self.assertRaisesRegex(cli.RequestError, "differs from package.package_sha256"):
+            cli._pipeline_package_sha(request)
+
+    def test_shared_cp2k_validate_input_delegates_to_legacy_cp2k_check_without_filename_restriction(self):
+        from ucas_multi_engine import _package_digest
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            deck = root / "legacy-cp2k-deck.data"
+            deck.write_text("&GLOBAL\n  PROJECT shared_cp2k\n&END GLOBAL\n", encoding="utf-8")
+            package = {
+                "package_id": "pkg-cp2k-shared",
+                "calculation_operation": "cp2k.geo_opt",
+                "resource_profile": "ucas-cpu",
+                "inputs": [{
+                    "artifact_id": "ART-CP2K",
+                    "local_path": str(deck),
+                    "sha256": hashlib.sha256(deck.read_bytes()).hexdigest(),
+                    "format_id": "cp2k_input",
+                    "role": "primary_input",
+                    "name": deck.name,
+                }],
+                "dependencies": [],
+                "requested_outputs": [],
+            }
+            package_sha = _package_digest(package)
+            package["package_sha256"] = package_sha
+            request = {
+                "contract_id": "pipeline-hpc-call",
+                "contract_version": "1.0.0",
+                "backend_id": "ucas",
+                "engine_name": "CP2K",
+                "operation": "validate_input",
+                "invocation_id": "inv-cp2k-shared",
+                "idempotency_key": "idem-cp2k-shared",
+                "pipeline_reference": {"task_id": "task-cp2k", "workflow_run_id": "run-1"},
+                "package": package,
+                "package_sha256": package_sha,
+            }
+            legacy_receipt = {
+                "state": "VALIDATED",
+                "validation": {
+                    "cp2k_version": "2025.2",
+                    "cp2k_executable_path": "/public/software/cp2k/bin/cp2k.psmp",
+                    "cp2k_executable_sha256": "a" * 64,
+                    "cp2k_check_status": "passed",
+                    "cp2k_check_output": "Input syntax OK",
+                },
+                "input_digests": [{"artifact_ref": "ART-CP2K", "sha256": package["inputs"][0]["sha256"]}],
+                "diagnostics": [],
+            }
+            with patch.object(cli, "validate_input", return_value=(legacy_receipt, cli.EXIT_OK)) as legacy:
+                response, code = cli.pipeline_validate_input(request)
+            self.assertEqual(code, cli.EXIT_OK)
+            self.assertEqual(response["state"], "VALIDATED")
+            legacy_request = legacy.call_args.args[0]
+            self.assertEqual(legacy_request["calculation"]["operation"], "cp2k.geo_opt")
+            self.assertEqual(legacy_request["package"]["inputs"][0]["relative_path"], deck.name)
+            self.assertEqual(response["package_sha256"], package_sha)
+
+
+    def test_lammps_package_allowlist_accepts_reaxff_and_ml_iap_and_rejects_ml_mace(self):
+        from ucas_multi_engine import (
+            MultiEngineValidationError, required_lammps_packages,
+            validate_lammps_package_support, SUPPORTED_LAMMPS_PACKAGES,
+        )
+        self.assertEqual(required_lammps_packages("pair_style reaxff\n"), {"REAXFF"})
+        self.assertEqual(required_lammps_packages("pair_style mliap model.mliap\n"), {"ML-IAP"})
+        self.assertEqual(required_lammps_packages("pair_style eam/alloy\n"), {"MANYBODY"})
+        self.assertEqual(
+            SUPPORTED_LAMMPS_PACKAGES,
+            {"MANYBODY", "REAXFF", "MOLECULE", "KSPACE", "EXTRA-PAIR", "ML-IAP"},
+        )
+        validate_lammps_package_support({"REAXFF"}, SUPPORTED_LAMMPS_PACKAGES)
+        validate_lammps_package_support({"ML-IAP"}, SUPPORTED_LAMMPS_PACKAGES)
+        with self.assertRaisesRegex(MultiEngineValidationError, "explicitly unsupported"):
+            validate_lammps_package_support({"ML-MACE"}, SUPPORTED_LAMMPS_PACKAGES | {"ML-MACE"})
+        with self.assertRaisesRegex(MultiEngineValidationError, "explicitly unsupported"):
+            validate_lammps_package_support({"ML-UNKNOWN"}, SUPPORTED_LAMMPS_PACKAGES)
+        with self.assertRaisesRegex(MultiEngineValidationError, "not present in the lmp_mpi -h probe"):
+            validate_lammps_package_support({"REAXFF"}, {"MANYBODY", "ML-IAP"})
+
+    def test_pipeline_response_preserves_lammps_detected_package_evidence(self):
+        raw_request = {
+            "engine_name": "lammps",
+            "operation": "preflight",
+            "invocation_id": "inv-lammps-evidence",
+        }
+        evidence = {
+            "engine_name": "lammps",
+            "module_name": "lammps/22Jul2025",
+            "detected_packages": ["EXTRA-PAIR", "KSPACE", "MANYBODY", "ML-IAP", "MOLECULE", "REAXFF"],
+            "supported_packages": ["EXTRA-PAIR", "KSPACE", "MANYBODY", "ML-IAP", "MOLECULE", "REAXFF"],
+            "required_packages": ["MANYBODY"],
+        }
+        response = cli.pipeline_response(raw_request, {
+            "state": "READY",
+            "preflight": evidence,
+            "diagnostics": [],
+        })
+        self.assertEqual(response["engine_name"], "lammps")
+        self.assertEqual(response["preflight"]["detected_packages"], evidence["detected_packages"])
+        self.assertEqual(response["preflight"]["required_packages"], ["MANYBODY"])
+
+    def test_lammps_probe_fails_closed_when_installed_package_evidence_is_missing(self):
+        from ucas_multi_engine import (
+            MultiEngineValidationError, _engine_probe_script, _parse_engine_probe,
+        )
+        script = _engine_probe_script("lammps", "lammps/22Jul2025")
+        self.assertIn("command -v lmp_mpi", script)
+        self.assertIn('"$exe" -h', script)
+        self.assertIn("Installed packages:", script)
+        with self.assertRaisesRegex(MultiEngineValidationError, "LAMMPS package capability probe is missing"):
+            _parse_engine_probe(
+                "__UCAS_ENGINE_META__/public/software/lammps/bin/lmp_mpi|" + "b" * 64 + "\n",
+                "lammps",
+            )
+        with self.assertRaisesRegex(MultiEngineValidationError, "Installed packages set"):
+            _parse_engine_probe(
+                "__UCAS_LAMMPS_PACKAGES_BEGIN____UCAS_LAMMPS_PACKAGES_END__\n"
+                "__UCAS_ENGINE_META__/public/software/lammps/bin/lmp_mpi|" + "b" * 64 + "\n",
+                "lammps",
+            )
+
+    def test_lammps_input_explicitly_fails_closed_for_ml_mace_style(self):
+        from ucas_multi_engine import MultiEngineValidationError, required_lammps_packages, validate_lammps_package_support
+        required = required_lammps_packages("pair_style mace\n")
+        self.assertEqual(required, {"ML-MACE"})
+        with self.assertRaisesRegex(MultiEngineValidationError, "explicitly unsupported"):
+            validate_lammps_package_support(required, {"ML-MACE", "MANYBODY"})
+
+
 
 
 if __name__ == "__main__":

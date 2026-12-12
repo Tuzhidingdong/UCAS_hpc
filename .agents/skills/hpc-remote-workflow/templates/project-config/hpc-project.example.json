@@ -7,12 +7,12 @@
     "default_qos_observed": "normal"
   },
   "storage": {
-    "remote_project_root": "/hpcdata/home/<slurm-account>/<login-user>/projects",
+    "remote_project_root": "/hpcdata/home/<account>/<user>/projects",
     "create_remote_directories_only_on_explicit_project_setup": true
   },
   "project": {
     "slug": "replace-with-short-project-slug",
-    "remote_directory": "/hpcdata/home/<slurm-account>/<login-user>/projects/replace-with-short-project-slug",
+    "remote_directory": "/hpcdata/home/<account>/<user>/projects/<project>",
     "default_policy": "local-workspace-is-authoritative"
   },
   "transfer": {
@@ -26,7 +26,9 @@
   },
   "software": {
     "preferred_modules": {
-      "cp2k": "cp2k/2025.2-openmpi"
+      "cp2k": "cp2k/2025.2-openmpi",
+      "orca": "orca/6.1.0",
+      "lammps": "lammps/22Jul2025"
     },
     "never_assume_gpu_support": true
   },

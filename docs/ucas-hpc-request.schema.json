@@ -229,6 +229,15 @@
         "package_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "engine_name": {
+          "type": "string",
+          "enum": [
+            "cp2k",
+            "orca",
+            "lammps"
+          ],
+          "description": "Explicit engine identity for multi-engine calls."
         }
       },
       "allOf": [
@@ -577,6 +586,15 @@
             "string",
             "null"
           ]
+        },
+        "engine_name": {
+          "type": "string",
+          "enum": [
+            "cp2k",
+            "orca",
+            "lammps"
+          ],
+          "description": "Explicit engine identity for multi-engine calls."
         }
       },
       "allOf": [
@@ -595,7 +613,8 @@
           },
           "then": {
             "required": [
-              "package"
+              "package",
+              "engine_name"
             ],
             "properties": {
               "package": {
