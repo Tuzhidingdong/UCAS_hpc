@@ -6,7 +6,7 @@ This layer adds per-job run history, evidence-based resource review, targeted fa
 
 After sbatch returns a real Job ID, create one record using the installed helper. The helper defaults to purpose=smoke deliberately; specify --purpose production explicitly for a real scientific run. Example:
 
-    python <skill-root>/scripts/hpc_job_record.py create --project-root "F:\path\to\project" --job-id 123456 --software CP2K --module cp2k/2025.2-openmpi --purpose production --workload-class cp2k-water-64-aimd --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/hpcdata/home/research/clwang01/projects/my-project/jobs/123456" --partition node --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 16G --time 00:30:00
+    python <skill-root>/scripts/hpc_job_record.py create --project-root "F:\path\to\project" --job-id 123456 --software CP2K --module cp2k/2025.2-openmpi --purpose production --workload-class cp2k-water-64-aimd --primary-input "input\H2O-64.inp" --input "input\BASIS_MOLOPT" --script "input\job.slurm" --remote-dir "/hpcdata/home/<slurm-account>/<login-user>/projects/my-project/jobs/123456" --partition node --nodes 1 --ntasks 8 --cpus-per-task 1 --mem 16G --time 00:30:00
 
 Use a stable workload-class label for meaningfully comparable tasks. Encode important workload identity (software/module, system scale, method/task type, and relevant model settings). Do not use a generic label such as "cp2k" for unrelated calculations.
 
