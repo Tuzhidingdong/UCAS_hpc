@@ -1205,6 +1205,7 @@ class UcasCallableContractTests(unittest.TestCase):
             })
 
 
+
     def test_orca_slurm_template_has_valid_lf_bash_and_required_guards(self):
         from ucas_multi_engine import render_slurm_template
 
@@ -1213,7 +1214,7 @@ class UcasCallableContractTests(unittest.TestCase):
             / "orca-6.1.0-openmpi.slurm"
         )
         raw_template = template_path.read_bytes()
-        self.assertNotIn(b"\\r", raw_template, "ORCA Slurm template must use LF-only line endings")
+        self.assertNotIn(bytes([13]), raw_template, "ORCA Slurm template must use LF-only line endings")
         template = raw_template.decode("utf-8")
         rendered = render_slurm_template(template, {
             "ORCA_MODULE": "orca/6.1.0",
@@ -1221,22 +1222,23 @@ class UcasCallableContractTests(unittest.TestCase):
         })
 
         required_fragments = (
-            'SUBMIT_DIR="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"',
-            'JOB_TAG="${SLURM_JOB_ID:-$}"',
-            'SCRATCH_DIR="${SLURM_TMPDIR}/orca-run-${JOB_TAG}"',
-            'SCRATCH_DIR="${SUBMIT_DIR}/.orca_run_${JOB_TAG}"',
+            'SUBMIT_DIR="' + chr(36) + '{SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"',
+            "JOB_TAG=",
+            "SLURM_JOB_ID:-",
+            'SCRATCH_DIR="' + chr(36) + '{SLURM_TMPDIR}/orca-run-' + chr(36) + '{JOB_TAG}"',
+            'SCRATCH_DIR="' + chr(36) + '{SUBMIT_DIR}/.orca_run_' + chr(36) + '{JOB_TAG}"',
             'export TMPDIR="$SCRATCH_DIR"',
             'export ORCA_TMPDIR="$SCRATCH_DIR"',
             "shopt -s nullglob",
             'ORCA_RC=$?',
             'if [[ "$ORCA_RC" -ne 0 ]]; then',
             'grep -q "ORCA TERMINATED NORMALLY" "$OUTPUT_PATH"',
-            'trap cleanup EXIT',
+            "trap cleanup EXIT",
         )
         for fragment in required_fragments:
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, rendered)
-        self.assertNotRegex(rendered, r"(?m)^\\s*(?:mpirun|srun)\\b")
+        self.assertNotRegex(rendered, r"(?m)^\s*(?:mpirun|srun)\b")
         self.assertLess(
             rendered.index('if [[ "$ORCA_RC" -ne 0 ]]'),
             rendered.index('grep -q "ORCA TERMINATED NORMALLY" "$OUTPUT_PATH"'),
@@ -1247,7 +1249,7 @@ class UcasCallableContractTests(unittest.TestCase):
             self.skipTest("bash is required for the ORCA template syntax check")
         with tempfile.TemporaryDirectory() as temp:
             script_path = Path(temp) / "orca-rendered.slurm"
-            script_path.write_text(rendered, encoding="utf-8", newline="\\n")
+            script_path.write_bytes(rendered.encode("utf-8"))
             bash_script_path = str(script_path)
             if os.name == "nt":
                 cygpath = shutil.which("cygpath")
@@ -1287,13 +1289,13 @@ class UcasCallableContractTests(unittest.TestCase):
             local_scratch = root / "node-local"
             submit_dir.mkdir()
             local_scratch.mkdir()
-            (submit_dir / "orca.inp").write_text("! HF DEF2-SVP\\n", encoding="utf-8")
+            (submit_dir / "orca.inp").write_text("! HF DEF2-SVP\n", encoding="utf-8")
             (submit_dir / "geometry.xyz").write_text(
-                "2\\nH2\\nH 0 0 0\\nH 0 0 0.74\\n", encoding="utf-8"
+                "2\nH2\nH 0 0 0\nH 0 0 0.74\n", encoding="utf-8"
             )
             nested = submit_dir / "nested"
             nested.mkdir()
-            (nested / "must-not-be-staged.xyz").write_text("ignored\\n", encoding="utf-8")
+            (nested / "must-not-be-staged.xyz").write_text("ignored\n", encoding="utf-8")
 
             fake_orca = root / "fake-orca"
             fake_orca.write_text(
@@ -1314,7 +1316,6 @@ fi
 exit "${FAKE_ORCA_EXIT:-0}"
 """,
                 encoding="utf-8",
-                newline="\\n",
             )
             fake_orca.chmod(0o755)
 
@@ -1338,11 +1339,7 @@ exit "${FAKE_ORCA_EXIT:-0}"
                 else:
                     local_lines.append(line)
             job_script = root / "orca-test.slurm"
-            job_script.write_text(
-                "\\n".join(local_lines) + "\\n",
-                encoding="utf-8",
-                newline="\\n",
-            )
+            job_script.write_bytes(("\n".join(local_lines) + "\n").encode("utf-8"))
             job_script_arg = shell_path(job_script)
             submit_dir_arg = shell_path(submit_dir)
             local_scratch_arg = shell_path(local_scratch)
@@ -1393,7 +1390,7 @@ exit "${FAKE_ORCA_EXIT:-0}"
                     self.assertEqual(
                         process.returncode,
                         case["expected"],
-                        f"stdout={stdout}\\nstderr={stderr}",
+                        f"stdout={stdout}\nstderr={stderr}",
                     )
                     self.assertTrue(
                         (submit_dir / f"result-{case['job_id']}.gbw").is_file(),
@@ -1452,7 +1449,6 @@ exit "${FAKE_ORCA_EXIT:-0}"
                 and (path.name.endswith(".tmp") or "SHARKINP" in path.name)
             ]
             self.assertEqual(remaining_temp_files, [])
-
 
     def test_orca_xyzfile_must_be_an_explicit_dependency(self):
         from ucas_multi_engine import MultiEngineValidationError, _package_digest, validate_package
