@@ -1297,12 +1297,23 @@ class UcasCallableContractTests(unittest.TestCase):
             nested.mkdir()
             (nested / "must-not-be-staged.xyz").write_text("ignored\n", encoding="utf-8")
 
+            preexisting_temp = submit_dir / "preexisting.tmp"
+            preexisting_temp.write_text("keep out of scratch\n", encoding="utf-8")
+            preexisting_slurm_output = submit_dir / "slurm-999.out"
+            preexisting_slurm_output.write_text("keep out of scratch\n", encoding="utf-8")
+            preexisting_scratch = submit_dir / ".orca_run_stale"
+            preexisting_scratch.mkdir()
+            (preexisting_scratch / "stale.dat").write_text("keep out of scratch\n", encoding="utf-8")
+
             fake_orca = root / "fake-orca"
-            fake_orca.write_text(
+            fake_orca.write_bytes(
                 """#!/usr/bin/env bash
 set -eu
 [[ -f geometry.xyz ]] || exit 88
 [[ ! -e nested ]] || exit 89
+[[ ! -e preexisting.tmp ]] || exit 90
+[[ ! -e slurm-999.out ]] || exit 91
+[[ ! -e .orca_run_stale ]] || exit 92
 printf '%s\\n' "$TMPDIR" "$ORCA_TMPDIR" > "env-${SLURM_JOB_ID}.txt"
 printf 'temporary\\n' > "run-${SLURM_JOB_ID}.tmp"
 printf 'temporary\\n' > "foo.SHARKINP.tmp"
@@ -1314,8 +1325,7 @@ else
     echo "ORCA output without the normal-termination marker"
 fi
 exit "${FAKE_ORCA_EXIT:-0}"
-""",
-                encoding="utf-8",
+""".encode("utf-8")
             )
             fake_orca.chmod(0o755)
 
@@ -1441,6 +1451,14 @@ exit "${FAKE_ORCA_EXIT:-0}"
                 (submit_dir / "orca-83003.out").read_text(encoding="utf-8"),
             )
             self.assertFalse((local_scratch / "orca-run-83003").exists())
+
+            self.assertEqual(
+                preexisting_temp.read_text(encoding="utf-8"),
+                "keep out of scratch\n",
+            )
+            preexisting_temp.unlink()
+            self.assertTrue(preexisting_slurm_output.is_file())
+            self.assertTrue((preexisting_scratch / "stale.dat").is_file())
 
             remaining_temp_files = [
                 path.name
