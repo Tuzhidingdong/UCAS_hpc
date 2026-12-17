@@ -51,7 +51,6 @@ if [[ "${SLURM_NNODES:-1}" =~ ^[0-9]+$ ]] \
 else
     SCRATCH_DIR="${SUBMIT_DIR}/.orca_run_${JOB_TAG}"
 fi
-mkdir -p "$SCRATCH_DIR"
 
 STAGED_INPUTS=()
 ORCA_RC=0
@@ -105,6 +104,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
+
+mkdir -p "$SCRATCH_DIR"
 
 if [[ "$OUTPUT" = /* ]]; then
     OUTPUT_PATH="$OUTPUT"
