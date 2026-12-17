@@ -5,7 +5,10 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -1200,6 +1203,255 @@ class UcasCallableContractTests(unittest.TestCase):
                 "ORCA_MODULE": "orca/6.1.0",
                 "ORCA_ABSOLUTE_PATH": "relative/orca",
             })
+
+
+    def test_orca_slurm_template_has_valid_lf_bash_and_required_guards(self):
+        from ucas_multi_engine import render_slurm_template
+
+        template_path = (
+            ROOT / ".agents" / "skills" / "hpc-remote-workflow" / "templates" / "slurm"
+            / "orca-6.1.0-openmpi.slurm"
+        )
+        raw_template = template_path.read_bytes()
+        self.assertNotIn(b"\\r", raw_template, "ORCA Slurm template must use LF-only line endings")
+        template = raw_template.decode("utf-8")
+        rendered = render_slurm_template(template, {
+            "ORCA_MODULE": "orca/6.1.0",
+            "ORCA_ABSOLUTE_PATH": "/public/software/orca/bin/orca",
+        })
+
+        required_fragments = (
+            'SUBMIT_DIR="${SLURM_SUBMIT_DIR:?SLURM_SUBMIT_DIR is not set}"',
+            'JOB_TAG="${SLURM_JOB_ID:-$}"',
+            'SCRATCH_DIR="${SLURM_TMPDIR}/orca-run-${JOB_TAG}"',
+            'SCRATCH_DIR="${SUBMIT_DIR}/.orca_run_${JOB_TAG}"',
+            'export TMPDIR="$SCRATCH_DIR"',
+            'export ORCA_TMPDIR="$SCRATCH_DIR"',
+            "shopt -s nullglob",
+            'ORCA_RC=$?',
+            'if [[ "$ORCA_RC" -ne 0 ]]; then',
+            'grep -q "ORCA TERMINATED NORMALLY" "$OUTPUT_PATH"',
+            'trap cleanup EXIT',
+        )
+        for fragment in required_fragments:
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, rendered)
+        self.assertNotRegex(rendered, r"(?m)^\\s*(?:mpirun|srun)\\b")
+        self.assertLess(
+            rendered.index('if [[ "$ORCA_RC" -ne 0 ]]'),
+            rendered.index('grep -q "ORCA TERMINATED NORMALLY" "$OUTPUT_PATH"'),
+        )
+
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is required for the ORCA template syntax check")
+        with tempfile.TemporaryDirectory() as temp:
+            script_path = Path(temp) / "orca-rendered.slurm"
+            script_path.write_text(rendered, encoding="utf-8", newline="\\n")
+            bash_script_path = str(script_path)
+            if os.name == "nt":
+                cygpath = shutil.which("cygpath")
+                if cygpath is None:
+                    self.skipTest("cygpath is required to run bash from Git Bash on Windows")
+                bash_script_path = subprocess.check_output(
+                    [cygpath, "-u", str(script_path)], text=True
+                ).strip()
+            checked = subprocess.run(
+                [bash, "-n", bash_script_path],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stderr)
+
+    def test_orca_jobs_use_isolated_scratch_and_preserve_exit_codes_offline(self):
+        from ucas_multi_engine import render_slurm_template
+
+        bash = shutil.which("bash")
+        if bash is None:
+            self.skipTest("bash is required for the offline ORCA execution test")
+
+        def shell_path(path: Path) -> str:
+            if os.name != "nt":
+                return str(path)
+            cygpath = shutil.which("cygpath")
+            if cygpath is None:
+                self.skipTest("cygpath is required to run bash from Git Bash on Windows")
+            return subprocess.check_output(
+                [cygpath, "-u", str(path)], text=True
+            ).strip()
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            submit_dir = root / "submit"
+            local_scratch = root / "node-local"
+            submit_dir.mkdir()
+            local_scratch.mkdir()
+            (submit_dir / "orca.inp").write_text("! HF DEF2-SVP\\n", encoding="utf-8")
+            (submit_dir / "geometry.xyz").write_text(
+                "2\\nH2\\nH 0 0 0\\nH 0 0 0.74\\n", encoding="utf-8"
+            )
+            nested = submit_dir / "nested"
+            nested.mkdir()
+            (nested / "must-not-be-staged.xyz").write_text("ignored\\n", encoding="utf-8")
+
+            fake_orca = root / "fake-orca"
+            fake_orca.write_text(
+                """#!/usr/bin/env bash
+set -eu
+[[ -f geometry.xyz ]] || exit 88
+[[ ! -e nested ]] || exit 89
+printf '%s\\n' "$TMPDIR" "$ORCA_TMPDIR" > "env-${SLURM_JOB_ID}.txt"
+printf 'temporary\\n' > "run-${SLURM_JOB_ID}.tmp"
+printf 'temporary\\n' > "foo.SHARKINP.tmp"
+printf 'checkpoint\\n' > "result-${SLURM_JOB_ID}.gbw"
+sleep 0.25
+if [[ "${FAKE_ORCA_NORMAL:-1}" == "1" ]]; then
+    echo "ORCA TERMINATED NORMALLY"
+else
+    echo "ORCA output without the normal-termination marker"
+fi
+exit "${FAKE_ORCA_EXIT:-0}"
+""",
+                encoding="utf-8",
+                newline="\\n",
+            )
+            fake_orca.chmod(0o755)
+
+            template_path = (
+                ROOT / ".agents" / "skills" / "hpc-remote-workflow" / "templates" / "slurm"
+                / "orca-6.1.0-openmpi.slurm"
+            )
+            rendered = render_slurm_template(
+                template_path.read_text(encoding="utf-8"),
+                {
+                    "ORCA_MODULE": "orca/6.1.0",
+                    "ORCA_ABSOLUTE_PATH": shell_path(fake_orca),
+                },
+            )
+            local_lines = []
+            for line in rendered.splitlines():
+                if line == "source /etc/profile.d/modules.sh":
+                    local_lines.append(":")
+                elif line.startswith("module use ") or line.startswith("module load "):
+                    local_lines.append(":")
+                else:
+                    local_lines.append(line)
+            job_script = root / "orca-test.slurm"
+            job_script.write_text(
+                "\\n".join(local_lines) + "\\n",
+                encoding="utf-8",
+                newline="\\n",
+            )
+            job_script_arg = shell_path(job_script)
+            submit_dir_arg = shell_path(submit_dir)
+            local_scratch_arg = shell_path(local_scratch)
+
+            cases = (
+                {
+                    "job_id": "83001",
+                    "nodes": "1",
+                    "exit": "0",
+                    "normal": "1",
+                    "expected": 0,
+                    "scratch": local_scratch / "orca-run-83001",
+                },
+                {
+                    "job_id": "83002",
+                    "nodes": "2",
+                    "exit": "7",
+                    "normal": "1",
+                    "expected": 7,
+                    "scratch": submit_dir / ".orca_run_83002",
+                },
+            )
+
+            running = []
+            for case in cases:
+                env = os.environ.copy()
+                env.update({
+                    "SLURM_SUBMIT_DIR": submit_dir_arg,
+                    "SLURM_JOB_ID": case["job_id"],
+                    "SLURM_NNODES": case["nodes"],
+                    "SLURM_TMPDIR": local_scratch_arg,
+                    "FAKE_ORCA_EXIT": case["exit"],
+                    "FAKE_ORCA_NORMAL": case["normal"],
+                })
+                process = subprocess.Popen(
+                    [bash, job_script_arg, "orca.inp", f"orca-{case['job_id']}.out"],
+                    cwd=submit_dir,
+                    env=env,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                running.append((case, process))
+
+            for case, process in running:
+                stdout, stderr = process.communicate(timeout=30)
+                with self.subTest(job_id=case["job_id"]):
+                    self.assertEqual(
+                        process.returncode,
+                        case["expected"],
+                        f"stdout={stdout}\\nstderr={stderr}",
+                    )
+                    self.assertTrue(
+                        (submit_dir / f"result-{case['job_id']}.gbw").is_file(),
+                        "generated non-temporary artifacts must be copied back",
+                    )
+                    env_lines = (submit_dir / f"env-{case['job_id']}.txt").read_text(
+                        encoding="utf-8"
+                    ).splitlines()
+                    self.assertEqual(len(env_lines), 2)
+                    self.assertEqual(env_lines[0], env_lines[1])
+                    self.assertEqual(env_lines[0], shell_path(case["scratch"]))
+                    self.assertFalse(case["scratch"].exists(), "job scratch must be cleaned")
+                    self.assertTrue((submit_dir / f"orca-{case['job_id']}.out").is_file())
+                    if case["expected"] == 7:
+                        self.assertIn("ERROR: ORCA exited with status 7", stderr)
+                        self.assertIn(
+                            "ORCA TERMINATED NORMALLY",
+                            (submit_dir / f"orca-{case['job_id']}.out").read_text(
+                                encoding="utf-8"
+                            ),
+                        )
+
+            missing_marker_env = os.environ.copy()
+            missing_marker_env.update({
+                "SLURM_SUBMIT_DIR": submit_dir_arg,
+                "SLURM_JOB_ID": "83003",
+                "SLURM_NNODES": "1",
+                "SLURM_TMPDIR": local_scratch_arg,
+                "FAKE_ORCA_EXIT": "0",
+                "FAKE_ORCA_NORMAL": "0",
+            })
+            missing_marker = subprocess.run(
+                [bash, job_script_arg, "orca.inp", "orca-83003.out"],
+                cwd=submit_dir,
+                env=missing_marker_env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            self.assertEqual(missing_marker.returncode, 12, missing_marker.stderr)
+            self.assertIn(
+                "ERROR: ORCA normal-termination marker not found",
+                missing_marker.stderr,
+            )
+            self.assertNotIn(
+                "ORCA TERMINATED NORMALLY",
+                (submit_dir / "orca-83003.out").read_text(encoding="utf-8"),
+            )
+            self.assertFalse((local_scratch / "orca-run-83003").exists())
+
+            remaining_temp_files = [
+                path.name
+                for path in submit_dir.iterdir()
+                if path.is_file()
+                and (path.name.endswith(".tmp") or "SHARKINP" in path.name)
+            ]
+            self.assertEqual(remaining_temp_files, [])
 
 
     def test_orca_xyzfile_must_be_an_explicit_dependency(self):
