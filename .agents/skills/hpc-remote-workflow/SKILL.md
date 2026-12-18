@@ -53,6 +53,10 @@ All lifecycle records use the existing hpc_job_record.py directory/schema. Do no
 
 Pipeline engine-specific calls must include a root-level `engine_name` matching `package.calculation_operation`. ORCA and LAMMPS use the repository-owned multi-engine helper while CP2K remains on the established `cp2k.psmp --check` route. For `lammps/22Jul2025`, only `lmp_mpi` is accepted and its `-h` output must explicitly report Installed packages. The backend permits only the probed subset of `MANYBODY`, `REAXFF`, `MOLECULE`, `KSPACE`, `EXTRA-PAIR`, and `ML-IAP`; `ML-MACE`, unknown packages, and packages absent from the probe fail closed. Missing probe evidence is not interpreted as support.
 
+### ORCA Slurm execution
+
+Concurrent ORCA jobs must use the official `orca-6.1.0-openmpi.slurm` template, which isolates scratch by `SLURM_JOB_ID` and propagates the ORCA exit code; bypassing this template with hand-written `.slurm` files that run ORCA in place in the shared GPFS submission directory is prohibited.
+
 ## Task routing
 
 ### Read-only inspection
